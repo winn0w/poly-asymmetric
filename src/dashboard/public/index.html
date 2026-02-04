@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Poly Asymmetric — Dashboard</title>
+<style>
+  :root {
+    --bg: #0d1117; --surface: #161b22; --border: #30363d;
+    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+    --green: #3fb950; --red: #f85149; --yellow: #d29922; --purple: #bc8cff;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); }
+  .container { max-width: 1400px; margin: 0 auto; padding: 16px; }
+  header { padding: 20px 0; border-bottom: 1px solid var(--border); margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { font-size: 24px; font-weight: 600; }
+  header h1 span { color: var(--accent); }
+  .refresh-info { color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 4px; margin-bottom: 24px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  nav button { background: none; border: none; color: var(--muted); padding: 8px 16px; font-size: 14px; cursor: pointer; border-radius: 6px 6px 0 0; transition: all 0.2s; }
+  nav button:hover { color: var(--text); background: var(--surface); }
+  nav button.active { color: var(--accent); border-bottom: 2px solid var(--accent); }
+  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; }
+  .stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+  .stat-card .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
+  .stat-card .value { font-size: 28px; font-weight: 600; }
+  .stat-card .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .positive { color: var(--green); }
+  .negative { color: var(--red); }
+  .table-wrapper { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; margin-bottom: 24px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { background: rgba(255,255,255,0.03); text-align: left; padding: 10px 12px; color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  tr:last-child td { border-bottom: none; }
+  tr:hover { background: rgba(255,255,255,0.02); }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 500; }
+  .badge-green { background: rgba(63,185,80,0.15); color: var(--green); }
+  .badge-red { background: rgba(248,81,73,0.15); color: var(--red); }
+  .badge-yellow { background: rgba(210,153,34,0.15); color: var(--yellow); }
+  .badge-blue { background: rgba(88,166,255,0.15); color: var(--accent); }
+  .badge-purple { background: rgba(188,140,255,0.15); color: var(--purple); }
+  .page { display: none; }
+  .page.active { display: block; }
+  .section-title { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
+  .score-bar { width: 60px; height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-left: 6px; }
+  .score-bar-fill { height: 100%; border-radius: 3px; }
+  .empty { text-align: center; padding: 40px; color: var(--muted); font-style: italic; }
+  .reasoning { max-width: 300px; font-size: 11px; color: var(--muted); line-height: 1.4; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>⚡ <span>Poly Asymmetric</span></h1>
+    <div class="refresh-info">Auto-refresh: 60s | <span id="last-update">—</span></div>
+  </header>
+
+  <nav>
+    <button class="active" data-page="overview">Overview</button>
+    <button data-page="opportunities">Opportunities</button>
+    <button data-page="trades">Trades</button>
+    <button data-page="scans">Scan History</button>
+  </nav>
+
+  <div id="overview" class="page active">
+    <div class="stats-grid" id="stats-grid"></div>
+    <h3 class="section-title">Top Opportunities (24h)</h3>
+    <div class="table-wrapper" id="top-opps-wrapper"></div>
+  </div>
+
+  <div id="opportunities" class="page">
+    <h3 class="section-title">All Opportunities (Recent)</h3>
+    <div class="table-wrapper" id="all-opps-wrapper"></div>
+  </div>
+
+  <div id="trades" class="page">
+    <h3 class="section-title">Paper Trades</h3>
+    <div class="table-wrapper" id="trades-wrapper"></div>
+  </div>
+
+  <div id="scans" class="page">
+    <h3 class="section-title">Scan History</h3>
+    <div class="table-wrapper" id="scans-wrapper"></div>
+  </div>
+</div>
+
+<script>
+document.querySelectorAll('nav button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById(btn.dataset.page).classList.add('active');
+  });
+});
+
+const fmt = (n,d=2) => n!=null ? Number(n).toFixed(d) : '—';
+const fmtPct = n => n!=null ? (Number(n)*100).toFixed(1)+'%' : '—';
+const fmtMoney = n => n!=null ? '$'+Number(n).toFixed(2) : '—';
+const fmtCents = n => n!=null ? (Number(n)*100).toFixed(2)+'¢' : '—';
+function timeAgo(d) {
+  if (!d) return '—';
+  const s = Math.floor((Date.now()-new Date(d).getTime())/1000);
+  if(s<60) return s+'s ago'; if(s<3600) return Math.floor(s/60)+'m ago';
+  if(s<86400) return Math.floor(s/3600)+'h ago'; return Math.floor(s/86400)+'d ago';
+}
+function catBadge(c) {
+  const m = {geopolitics:'red',economics:'yellow',politics:'purple',tech:'blue',crypto:'green',sports:'blue',social:'yellow'};
+  return `<span class="badge badge-${m[c]||'blue'}">${c||'other'}</span>`;
+}
+function scoreBadge(s) {
+  const p = Math.min((s||0)/100,1);
+  const c = p>0.6?'var(--green)':p>0.3?'var(--yellow)':'var(--muted)';
+  return `${fmt(s,1)} <span class="score-bar"><span class="score-bar-fill" style="width:${p*100}%;background:${c}"></span></span>`;
+}
+
+async function loadStats() {
+  try {
+    const d = await fetch('/api/stats').then(r=>r.json());
+    const t = d.trades || d; // Handle both nested and flat formats
+    const pnlClass = Number(t.total_pnl||d.totalPnl||0)>=0 ? 'positive' : 'negative';
+    const openTrades = t.open_trades ?? d.openTrades ?? 0;
+    const closedTrades = t.closed_trades ?? d.closedTrades ?? 0;
+    const winTrades = t.winning_trades ?? d.wins ?? 0;
+    const lossTrades = t.losing_trades ?? d.losses ?? 0;
+    const totalPnl = t.total_pnl ?? d.totalPnl ?? 0;
+    const avgRoi = t.avg_roi ?? d.avgReturn ?? 0;
+    const exposure = t.open_exposure ?? d.totalExposure ?? 0;
+    const wr = Number(closedTrades)>0 ? (Number(winTrades)/Number(closedTrades)) : 0;
+    document.getElementById('stats-grid').innerHTML = `
+      <div class="stat-card"><div class="label">Total Scans</div><div class="value">${d.totalScans||0}</div><div class="sub">Last: ${timeAgo(d.lastScan)}</div></div>
+      <div class="stat-card"><div class="label">Opportunities</div><div class="value">${d.totalOpportunities||0}</div><div class="sub">${d.analyzedOpportunities||0} analyzed by Gemini</div></div>
+      <div class="stat-card"><div class="label">Open Trades</div><div class="value">${openTrades}</div><div class="sub">${fmtMoney(exposure)} exposed</div></div>
+      <div class="stat-card"><div class="label">Total P&L</div><div class="value ${pnlClass}">${fmtMoney(totalPnl)}</div><div class="sub">${closedTrades} closed</div></div>
+      <div class="stat-card"><div class="label">Win Rate</div><div class="value">${fmtPct(wr)}</div><div class="sub">${winTrades}W / ${lossTrades}L</div></div>
+      <div class="stat-card"><div class="label">Avg ROI</div><div class="value ${Number(avgRoi)>=0?'positive':'negative'}">${fmtPct(avgRoi)}</div><div class="sub">Per closed trade</div></div>
+    `;
+  } catch(e) { console.error(e); }
+}
+
+async function loadTopOpps() {
+  try {
+    const data = await fetch('/api/opportunities?sort=score&limit=15').then(r=>r.json());
+    const w = document.getElementById('top-opps-wrapper');
+    if(!data.length) { w.innerHTML='<div class="empty">No opportunities yet. Waiting for scanner...</div>'; return; }
+    w.innerHTML = `<table><thead><tr><th>Score</th><th>Cat</th><th>Market</th><th>YES</th><th>Gemini</th><th>Edge</th><th>Action</th><th>Reasoning</th></tr></thead><tbody>${
+      data.map(o => `<tr>
+        <td>${scoreBadge(o.scanner_score)}</td>
+        <td>${catBadge(o.category)}</td>
+        <td title="${o.market_question||''}">${(o.market_question||'').substring(0,70)}</td>
+        <td>${fmtCents(o.yes_price)}</td>
+        <td>${o.gemini_probability!=null ? fmtPct(o.gemini_probability) : '—'}</td>
+        <td class="${Math.abs(o.gemini_edge)>0.1?'positive':''}">${o.gemini_edge!=null ? fmtPct(Math.abs(o.gemini_edge)) : '—'}</td>
+        <td>${o.gemini_recommendation ? `<span class="badge badge-${o.gemini_recommendation==='pass'?'yellow':'green'}">${o.gemini_recommendation}</span>` : '<span class="badge badge-yellow">pending</span>'}</td>
+        <td class="reasoning">${o.gemini_reasoning || '—'}</td>
+      </tr>`).join('')
+    }</tbody></table>`;
+  } catch(e) { console.error(e); }
+}
+
+async function loadOpps() {
+  try {
+    const data = await fetch('/api/opportunities?limit=100').then(r=>r.json());
+    const w = document.getElementById('all-opps-wrapper');
+    if(!data.length) { w.innerHTML='<div class="empty">No opportunities yet.</div>'; return; }
+    w.innerHTML = `<table><thead><tr><th>Score</th><th>Cat</th><th>Event</th><th>Market</th><th>YES</th><th>Vol 24h</th><th>Liq</th><th>Gemini</th><th>Edge</th><th>Action</th><th>Time</th></tr></thead><tbody>${
+      data.map(o => `<tr>
+        <td>${scoreBadge(o.scanner_score)}</td>
+        <td>${catBadge(o.category)}</td>
+        <td title="${o.event_title||''}">${(o.event_title||'').substring(0,40)}</td>
+        <td title="${o.market_question||''}">${(o.market_question||'').substring(0,50)}</td>
+        <td>${fmtCents(o.yes_price)}</td>
+        <td>$${Number(o.volume_24h||0).toLocaleString()}</td>
+        <td>$${Number(o.liquidity||0).toLocaleString()}</td>
+        <td>${o.gemini_probability!=null ? fmtPct(o.gemini_probability) : '—'}</td>
+        <td class="${Math.abs(o.gemini_edge||0)>0.1?'positive':''}">${o.gemini_edge!=null ? fmtPct(Math.abs(o.gemini_edge)) : '—'}</td>
+        <td>${o.gemini_recommendation ? `<span class="badge badge-${o.gemini_recommendation==='pass'?'yellow':'green'}">${o.gemini_recommendation}</span>` : '—'}</td>
+        <td>${timeAgo(o.created_at)}</td>
+      </tr>`).join('')
+    }</tbody></table>`;
+  } catch(e) { console.error(e); }
+}
+
+async function loadTrades() {
+  try {
+    const data = await fetch('/api/trades').then(r=>r.json());
+    const w = document.getElementById('trades-wrapper');
+    if(!data.length) { w.innerHTML='<div class="empty">No trades yet. Waiting for high-edge opportunities...</div>'; return; }
+    w.innerHTML = `<table><thead><tr><th>#</th><th>Side</th><th>Market</th><th>Entry</th><th>Exit</th><th>Cost</th><th>P&L</th><th>ROI</th><th>Edge</th><th>Reason</th><th>Status</th></tr></thead><tbody>${
+      data.map(t => {
+        const pc = Number(t.pnl)>0?'positive':Number(t.pnl)<0?'negative':'';
+        return `<tr>
+          <td>${t.id}</td>
+          <td><span class="badge badge-${t.side==='buy_yes'?'green':'red'}">${t.side}</span></td>
+          <td title="${t.market_question||''}">${(t.market_question||'').substring(0,50)}</td>
+          <td>${fmtCents(t.entry_price)}</td>
+          <td>${t.exit_price?fmtCents(t.exit_price):'—'}</td>
+          <td>${fmtMoney(t.cost)}</td>
+          <td class="${pc}">${t.pnl!=null?fmtMoney(t.pnl):'—'}</td>
+          <td class="${pc}">${t.roi!=null?fmtPct(t.roi):'—'}</td>
+          <td>${fmtPct(Math.abs(t.gemini_edge||0))}</td>
+          <td>${t.exit_reason||'—'}</td>
+          <td><span class="badge badge-${t.status==='open'?'green':'yellow'}">${t.status}</span></td>
+        </tr>`;
+      }).join('')
+    }</tbody></table>`;
+  } catch(e) { console.error(e); }
+}
+
+async function loadScans() {
+  try {
+    const data = await fetch('/api/scans').then(r=>r.json());
+    const w = document.getElementById('scans-wrapper');
+    if(!data.length) { w.innerHTML='<div class="empty">No scan runs yet.</div>'; return; }
+    w.innerHTML = `<table><thead><tr><th>#</th><th>Started</th><th>Events</th><th>Markets</th><th>Candidates</th><th>Duration</th><th>Status</th></tr></thead><tbody>${
+      data.map(s => `<tr>
+        <td>${s.id}</td>
+        <td>${timeAgo(s.started_at)}</td>
+        <td>${s.events_scanned||'—'}</td>
+        <td>${s.markets_scanned||'—'}</td>
+        <td>${s.candidates_found||'—'}</td>
+        <td>${s.duration_ms?(s.duration_ms/1000).toFixed(1)+'s':'—'}</td>
+        <td><span class="badge badge-${s.status==='completed'?'green':s.status==='failed'?'red':'yellow'}">${s.status}</span></td>
+      </tr>`).join('')
+    }</tbody></table>`;
+  } catch(e) { console.error(e); }
+}
+
+async function refresh() {
+  await Promise.all([loadStats(), loadTopOpps(), loadOpps(), loadTrades(), loadScans()]);
+  document.getElementById('last-update').textContent = new Date().toLocaleTimeString();
+}
+refresh();
+setInterval(refresh, 60000);
+</script>
+</body>
+</html>
