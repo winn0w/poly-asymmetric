@@ -1,72 +1,163 @@
 /**
- * Dashboard Server — Express + static HTML (port 3002)
+ * Dashboard Server v3 — Express server for Poly Asymmetric
  */
 
 import express from 'express';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
 
-export function startDashboard(db, port = 3002) {
+export async function startDashboard(db, port = 3002) {
   const app = express();
+
+  // Serve static files
   app.use(express.static(join(__dirname, 'public')));
 
+  // API: Dashboard stats
   app.get('/api/stats', async (req, res) => {
     try {
-      const dashStats = await db.getDashboardStats();
-      const tradeStats = dashStats.trades;
-      res.json({
-        totalScans: dashStats.totalScans,
-        lastScan: dashStats.lastScan,
-        totalOpportunities: dashStats.totalOpportunities || 0,
-        analyzedOpportunities: dashStats.analyzedOpportunities || 0,
-        openTrades: Number(tradeStats.open_trades),
-        closedTrades: Number(tradeStats.closed_trades),
-        totalPnl: Number(tradeStats.total_pnl),
-        avgReturn: Number(tradeStats.avg_roi),
-        winRate: Number(tradeStats.closed_trades) > 0
-          ? Number(tradeStats.winning_trades) / Number(tradeStats.closed_trades) : 0,
-        totalExposure: Number(tradeStats.open_exposure),
-      });
-    } catch (err) { res.status(500).json({ error: err.message }); }
+      const stats = await db.getDashboardStats();
+      res.json(stats);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
   });
 
+  // API: All trades
+  app.get('/api/trades', async (req, res) => {
+    try {
+      const limit = parseInt(req.query.limit) || 100;
+      const trades = await db.getAllTrades(limit);
+      res.json(trades);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // API: Open trades only
+  app.get('/api/trades/open', async (req, res) => {
+    try {
+      const trades = await db.getOpenTrades();
+      res.json(trades);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // API: Opportunities
   app.get('/api/opportunities', async (req, res) => {
     try {
       const limit = parseInt(req.query.limit) || 50;
-      const sort = req.query.sort;
-      const data = sort === 'score'
-        ? await db.getTopOpportunities(limit)
-        : await db.getRecentOpportunities(limit);
-      res.json(data);
-    } catch (err) { res.status(500).json({ error: err.message }); }
+      const opps = await db.getRecentOpportunities(limit);
+      res.json(opps);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
   });
 
-  app.get('/api/trades', async (req, res) => {
-    try { res.json(await db.getAllTrades(parseInt(req.query.limit) || 100)); }
-    catch (err) { res.status(500).json({ error: err.message }); }
+  // API: Top opportunities by score
+  app.get('/api/opportunities/top', async (req, res) => {
+    try {
+      const limit = parseInt(req.query.limit) || 30;
+      const opps = await db.getTopOpportunities(limit);
+      res.json(opps);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
   });
 
-  app.get('/api/trades/open', async (req, res) => {
-    try { res.json(await db.getOpenTrades()); }
-    catch (err) { res.status(500).json({ error: err.message }); }
+  // API: Analyzed opportunities
+  app.get('/api/opportunities/analyzed', async (req, res) => {
+    try {
+      const minEdge = parseFloat(req.query.minEdge) || 0;
+      const opps = await db.getAnalyzedOpportunities(minEdge);
+      res.json(opps);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
   });
 
+  // API: Scans
   app.get('/api/scans', async (req, res) => {
-    try { res.json(await db.getRecentScans(parseInt(req.query.limit) || 20)); }
-    catch (err) { res.status(500).json({ error: err.message }); }
+    try {
+      const limit = parseInt(req.query.limit) || 20;
+      const scans = await db.getRecentScans(limit);
+      res.json(scans);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
   });
 
-  app.get('/api/market/:id/history', async (req, res) => {
-    try { res.json(await db.getMarketHistory(req.params.id, parseInt(req.query.hours) || 48)); }
-    catch (err) { res.status(500).json({ error: err.message }); }
+  // API: Trade stats
+  app.get('/api/trade-stats', async (req, res) => {
+    try {
+      const stats = await db.getTradeStats();
+      res.json(stats);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
   });
 
-  return new Promise(resolve => {
-    const server = app.listen(port, () => {
+  // API: NegRisk snapshots
+  app.get('/api/negrisk', async (req, res) => {
+    try {
+      const limit = parseInt(req.query.limit) || 50;
+      const snapshots = await db.getNegRiskSnapshots?.(limit) || [];
+      res.json(snapshots);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // API: Market history (for charts)
+  app.get('/api/market/:marketId/history', async (req, res) => {
+    try {
+      const hours = parseInt(req.query.hours) || 24;
+      const history = await db.getMarketHistory(req.params.marketId, hours);
+      res.json(history);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // API: Config (read-only)
+  app.get('/api/config', (req, res) => {
+    res.json({
+      paperTrading: true,
+      paperCapital: 10000,
+      maxPositionArb: 500,
+      maxPositionPredict: 200,
+      maxTotalExposure: 5000,
+      maxCategoryExposure: 1500,
+      maxOpenPositions: 25,
+      minEdge: 0.12,
+      minConfidence: 0.50,
+      scanIntervalMs: 300000,
+      maxOracleRisk: 0.7,
+      maxWashRisk: 0.6,
+      maxSlippage: 0.05,
+      models: ['Gemini 2.0 Flash', 'Claude Sonnet', 'Kimi K2'],
+      streams: ['negrisk_arb', 'black_swan', 'multi_outcome', 'short_low', 'breakout'],
+    });
+  });
+
+  // Health check
+  app.get('/health', (req, res) => {
+    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  });
+
+  // Fallback to index.html
+  app.use((req, res) => {
+    res.sendFile(join(__dirname, 'public', 'index.html'));
+  });
+
+  return new Promise((resolve, reject) => {
+    const server = app.listen(port, '127.0.0.1', () => {
       console.log(`[Dashboard] http://localhost:${port}`);
       resolve(server);
     });
+    server.on('error', reject);
   });
 }

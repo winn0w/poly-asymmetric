@@ -1,38 +1,116 @@
 #!/usr/bin/env node
 /**
- * Poly Asymmetric — Main Orchestrator
+ * Poly Asymmetric v3 — Main Orchestrator
  *
- * Pipeline: Scanner → Gemini Analyzer → Paper Trader → Dashboard
+ * Five analysis streams:
+ *   0. NegRisk Arbitrage  — Pure math, no LLM (highest priority)
+ *   1. Black Swan         — High-certainty reversal with multi-model ensemble
+ *   2. Multi-Outcome      — Distribution divergence analysis
+ *   3. Short Low          — Sell overpriced low-probability contracts
+ *   4. Breakout           — News-driven fundamental shift
  */
 
 import 'dotenv/config';
 import { loadConfig } from './config/defaults.js';
 import { MarketScanner } from './scanner/market-scanner.js';
+import { EnsembleAnalyzer } from './analyzer/ensemble.js';
 import { GeminiAnalyzer } from './analyzer/gemini-analyzer.js';
+import { NewsEnricher } from './enricher/news-enricher.js';
+import { evaluateRisk, shouldReject } from './risk/risk-manager.js';
+import { canOpenTrade, calculateEV, calculatePositionSize, shrinkProbability, getRiskStatus } from './risk/position-control.js';
+import { checkExit, checkAllExits, executeExit, EXIT_CONFIG } from './risk/exit-manager.js';
+import { updateOpenPositionPrices } from './executor/price-updater.js';
 import { Database } from './db/db.js';
 import { startDashboard } from './dashboard/server.js';
 
 const config = loadConfig();
 
 async function main() {
-  console.log('=== Poly Asymmetric — Starting ===');
+  console.log('=== Poly Asymmetric v3 — Starting ===');
   console.log(`Mode: ${config.executor.paperTrading ? '📝 PAPER TRADING' : '⚠️ LIVE TRADING'}`);
   console.log(`Scanner: every ${config.scanner.fullScanIntervalMs / 1000}s`);
-  console.log(`Analyzer: minEdge=${config.analyzer.minEdge}, minConfidence=${config.analyzer.minConfidence}`);
+  console.log(`Models: Gemini + Claude + Kimi (ensemble)`);
+  console.log(`Streams: negrisk_arb + black_swan + multi_outcome + short_low + breakout`);
   console.log();
 
-  // Initialize
   const db = new Database(config.db);
   await db.initialize();
   const scanner = new MarketScanner(config);
-  const analyzer = new GeminiAnalyzer(config);
+  const ensemble = new EnsembleAnalyzer(config);
+  const gemini = new GeminiAnalyzer(config);
+  const news = new NewsEnricher(config);
 
-  // Dashboard
+  console.log(`[News] ${news.isEnabled() ? 'Enabled' : 'Disabled (no API key)'}`);
+
   const dashPort = Number(process.env.DASHBOARD_PORT) || 3002;
   await startDashboard(db, dashPort);
 
   let scanCount = 0;
   let isScanning = false;
+
+  /**
+   * Safe trade opener - ALWAYS use this instead of db.openTrade directly!
+   * Enforces all risk checks before opening any position.
+   * 
+   * v2: Uses realistic fee model (bid-ask spread, not 5% taker fees)
+   *     Includes probability shrinkage and Kelly sizing
+   */
+  async function safeOpenTrade(trade) {
+    const capital = config.executor.paperCapital || 10000;
+    const ourProb = trade.ourProbability || 0.5;
+    const marketPrice = trade.entryPrice;
+    
+    // Shrink probability toward market to reduce overconfidence
+    const adjustedProb = shrinkProbability(ourProb, marketPrice);
+    
+    // Calculate EV with realistic costs (2% bid-ask spread, not 5% taker fees!)
+    const evResult = calculateEV(adjustedProb, marketPrice, 0.02);
+    trade.ev = evResult.evPct;
+    trade.edge = evResult.edge;
+    trade.adjustedProbability = adjustedProb;
+    
+    // Debug: log EV calculation details
+    if (trade.streamType === 'short_low') {
+      console.log(`[DEBUG:EV] ourProb=${(ourProb*100).toFixed(1)}% | marketPrice=${(marketPrice*100).toFixed(1)}¢ | adjustedProb=${(adjustedProb*100).toFixed(1)}% | EV=${(evResult.evPct*100).toFixed(1)}%`);
+    }
+    
+    // Calculate position size with Kelly and tier caps
+    const sizing = calculatePositionSize(
+      ourProb,           // Original probability
+      marketPrice,
+      trade.confidence || 0.5,
+      capital,
+      trade.streamType || 'standard'
+    );
+    
+    if (sizing.size === 0) {
+      console.log(`[RISK] ⛔ Position rejected: ${sizing.reason}`);
+      return null;
+    }
+    
+    // Use Kelly-based size (may be smaller than requested)
+    if (sizing.size < trade.cost) {
+      console.log(`[RISK] Sizing adjusted: ${sizing.reason}`);
+      trade.cost = sizing.size;
+      trade.quantity = trade.cost / trade.entryPrice;
+    }
+    
+    // Run all risk checks
+    const check = await canOpenTrade(trade, db, config);
+    if (!check.allowed) {
+      return null;  // Blocked by risk control
+    }
+    
+    // All checks passed - open the trade
+    return db.openTrade(trade);
+  }
+
+  // Print initial risk status
+  const initialStatus = await getRiskStatus(db, config);
+  console.log(`[RISK] 初始状态: 敞口 $${initialStatus.exposure.toFixed(0)}/${initialStatus.maxExposure.toFixed(0)} (${(initialStatus.exposurePct * 100).toFixed(1)}%) | 持仓 ${initialStatus.positionCount}/${initialStatus.maxPositions}`);
+  if (initialStatus.inTiltCooldown) {
+    console.log(`[RISK] ⚠️ 连亏冷却中 (${initialStatus.lossStreak}连败)`);
+  }
 
   async function runScanCycle() {
     if (isScanning) { console.log('[Skip] Previous scan still running'); return; }
@@ -43,143 +121,404 @@ async function main() {
     console.log(`\n=== Scan #${scanCount} — ${new Date().toISOString()} ===`);
 
     try {
-      // 1. Scan
-      const candidates = await scanner.scan();
+      // 1. Scan all five streams
+      const scanResult = await scanner.scan();
+      const {
+        negRiskCandidates,
+        candidates: blackSwanCandidates,
+        multiOutcomeBundles,
+        shortLowCandidates,
+        breakoutCandidates,
+      } = scanResult;
 
-      // 2. Save snapshots (top 100)
-      const snaps = candidates.slice(0, 100).map(c => ({
+      // 2. Save price snapshots
+      const allMarkets = [
+        ...blackSwanCandidates.slice(0, 30),
+        ...shortLowCandidates.slice(0, 20),
+      ];
+      const snaps = allMarkets.map(c => ({
         marketId: c.marketId,
         eventId: c.eventId,
-        yesPrice: c.currentOdds?.yes ?? Object.values(c.currentOdds)[0] ?? 0,
-        noPrice: c.currentOdds?.no ?? Object.values(c.currentOdds)[1] ?? 0,
-        volume24h: c.marketDynamics.volume24hr,
-        liquidity: c.marketDynamics.liquidity,
+        yesPrice: c.currentOdds?.yes ?? 0,
+        noPrice: c.currentOdds?.no ?? 0,
+        volume24h: c.marketDynamics?.volume24hr || 0,
+        liquidity: c.marketDynamics?.liquidity || 0,
       }));
       if (snaps.length) await db.saveSnapshots(snaps);
 
-      // 3. Save top 20 as opportunities
-      const top20 = candidates.slice(0, 20);
+      // Track all opportunities for DB
       const savedOpps = [];
-      for (const c of top20) {
-        const daysToExpiry = c.endDate
-          ? Math.max(0, Math.round((new Date(c.endDate).getTime() - Date.now()) / 86400000))
-          : null;
-        const oppId = await db.saveOpportunity({
-          scanRunId: runId,
-          marketId: c.marketId, eventId: c.eventId,
-          eventTitle: c.eventTitle, marketQuestion: c.marketQuestion,
-          category: c.category,
-          yesPrice: c.currentOdds?.yes ?? Object.values(c.currentOdds)[0] ?? 0,
-          noPrice: c.currentOdds?.no ?? Object.values(c.currentOdds)[1] ?? 0,
-          volume24h: c.marketDynamics.volume24hr,
-          liquidity: c.marketDynamics.liquidity,
-          totalVolume: c.marketDynamics.totalVolume,
-          daysToExpiry,
-          scannerScore: c.opportunityScore,
-          signals: c.signals,
-          scannerReason: c.signals.map(s => s.description).join('; '),
-        });
-        savedOpps.push({ ...c, dbId: oppId });
-      }
+      let newTrades = 0;
 
-      // 4. Gemini analysis (top 10)
-      const toAnalyze = candidates.slice(0, 10);
-      console.log(`[Gemini] Analyzing ${toAnalyze.length} candidates...`);
-      const analyzed = await analyzer.analyzeBatch(toAnalyze);
+      // ==============================
+      // Stream 0: NegRisk Arbitrage (no LLM needed)
+      // ==============================
+      console.log(`\n[Stream 0: NegRisk] ${negRiskCandidates.length} arbitrage opportunities`);
+      
+      for (const arb of negRiskCandidates.slice(0, 5)) {
+        console.log(`[NegRisk] ${arb.arbType}: ${arb.eventTitle.slice(0, 50)} | profit: ${(arb.arbProfit * 100).toFixed(2)}% | liquidity: $${arb.totalLiquidity}`);
+        
+        // Save NegRisk snapshot
+        await db.saveNegRiskSnapshot?.(arb);
 
-      // Save Gemini results
-      for (const r of analyzed) {
-        if (!r?.analysis) continue;
-        const match = savedOpps.find(o => o.marketId === r.candidate.marketId);
-        if (match) {
-          await db.updateGeminiAnalysis(match.dbId, r.analysis);
+        // Execute arbitrage trades (paper mode)
+        if (arb.arbProfit >= (config.scanner.negRiskMinOverround || 0.025)) {
+          // Position sizing for arbitrage (higher than normal)
+          const sizePct = arb.arbProfit >= 0.05 ? 1.0 : arb.arbProfit >= 0.03 ? 0.7 : 0.5;
+          const cost = config.executor.maxPositionArb * sizePct;
+
+          console.log(`[Trade] ✅ negrisk/${arb.arbType} ${arb.eventTitle.slice(0, 40)} | profit ${(arb.arbProfit * 100).toFixed(1)}% | $${cost}`);
+          newTrades++;
+          
+          // In paper mode, we just log; real execution would use CLOB orders
         }
       }
 
-      const tradeable = analyzed.filter(a => a?.tradeable);
-      console.log(`[Gemini] ${analyzed.length} analyzed, ${tradeable.length} tradeable`);
+      // ==============================
+      // Stream 1: Black Swan (multi-model ensemble)
+      // ==============================
+      const bsToAnalyze = blackSwanCandidates.slice(0, 5);
+      console.log(`\n[Stream 1: Black Swan] Analyzing ${bsToAnalyze.length} candidates with ensemble...`);
 
-      // 5. Paper trades
-      const openTrades = await db.getOpenTrades();
-      const openMktIds = new Set(openTrades.map(t => t.market_id));
-      let newCount = 0;
+      // Enrich with news
+      const bsNews = news.isEnabled() 
+        ? await news.enrichBatch(bsToAnalyze.map(c => ({ eventId: c.eventId, title: c.eventTitle, marketQuestion: c.marketQuestion })))
+        : {};
 
-      for (const opp of tradeable) {
-        const c = opp.candidate;
-        const a = opp.analysis;
-        console.log(`[Trade] Evaluating: ${c.marketQuestion?.slice(0,50)} | edge=${a.edge} conf=${a.confidence} rec=${a.recommendation}`);
-        if (openMktIds.has(c.marketId)) { console.log('[Trade] Skip: already open'); continue; }
-        if (openTrades.length + newCount >= config.executor.maxPositionsOpen) { console.log('[Trade] Skip: max positions'); break; }
+      const bsResults = await ensemble.analyzeBlackSwanBatch(bsToAnalyze, 
+        Object.fromEntries(Object.entries(bsNews).map(([k, v]) => [k, v?.summary]))
+      );
 
-        // Position sizing
-        const absEdge = Math.abs(a.edge);
-        const conf = a.confidence || 0;
-        let sizePct = 0;
-        if (absEdge >= 0.30 && conf >= 0.8) sizePct = 1.0;
-        else if (absEdge >= 0.20 && conf >= 0.7) sizePct = 0.70;
-        else if (absEdge >= 0.15 && conf >= 0.6) sizePct = 0.50;
-        else if (absEdge >= 0.10 && conf >= 0.5) sizePct = 0.30;
-        if (!sizePct) { console.log(`[Trade] Skip: no size tier matched (absEdge=${absEdge.toFixed(3)} conf=${conf.toFixed(3)})`); continue; }
-
-        const side = a.recommendation;
-        const ep = side === 'buy_yes'
-          ? (c.currentOdds?.yes ?? 0) : (c.currentOdds?.no ?? 0);
-        if (ep <= 0 || ep >= 1) continue;
-
-        const cost = config.executor.maxPositionPerMarket * sizePct;
-        const qty = cost / ep;
-
-        await db.openTrade({
-          opportunityId: null, marketId: c.marketId,
-          eventTitle: c.eventTitle, marketQuestion: c.marketQuestion,
-          side, entryPrice: ep, quantity: qty, cost,
-          geminiEdge: a.edge, geminiConfidence: a.confidence,
+      for (const r of bsResults) {
+        if (!r?.analysis) continue;
+        
+        // Save opportunity with AI analysis
+        const oppId = await db.saveOpportunity({
+          scanRunId: runId,
+          marketId: r.candidate.marketId,
+          eventId: r.candidate.eventId,
+          eventTitle: r.candidate.eventTitle,
+          marketQuestion: r.candidate.marketQuestion,
+          category: r.candidate.category,
+          yesPrice: r.candidate.currentOdds?.yes ?? 0,
+          noPrice: r.candidate.currentOdds?.no ?? 0,
+          volume24h: r.candidate.marketDynamics?.volume24hr || 0,
+          liquidity: r.candidate.marketDynamics?.liquidity || 0,
+          daysToExpiry: r.candidate.daysToExpiry,
+          scannerScore: r.candidate.opportunityScore,
+          signals: r.candidate.signals,
+          scannerReason: r.candidate.signals?.map(s => s.description).join('; '),
+          candidateType: 'black_swan',
+          streamType: 'black_swan',
+          oracleRiskScore: r.candidate.oracleRisk,
+          washRiskScore: r.candidate.washRisk,
+          newsSummary: bsNews[r.candidate.eventId]?.summary,
+          newsSeverity: bsNews[r.candidate.eventId]?.severity,
+          // Include AI analysis
+          geminiAnalysis: r.analysis ? {
+            estimatedProbability: r.analysis.geminiPlausibility || r.analysis.estimatedProbability,
+            confidence: r.analysis.confidence,
+            reasoning: r.analysis.reasoning || r.analysis.geminiReasoning,
+            recommendation: r.tradeable ? 'buy_no' : 'pass',
+            edge: r.analysis.edge,
+            catalysts: r.analysis.catalysts,
+            key_factors: r.analysis.key_factors,
+            base_rate: r.analysis.base_rate,
+            information_gap: r.analysis.information_gap,
+            volatility_potential: r.analysis.volatility_potential,
+          } : null,
         });
-        newCount++;
-        console.log(`[Trade] ✅ ${side} ${c.marketQuestion.slice(0, 50)} @ ${(ep*100).toFixed(2)}¢ | edge ${(a.edge*100).toFixed(1)}% | $${cost.toFixed(0)}`);
+
+        if (r.tradeable) {
+          // Risk evaluation
+          const risks = evaluateRisk(r, config);
+          const rejection = shouldReject(risks, config);
+          
+          if (rejection.reject) {
+            console.log(`[Trade] ⛔ black_swan rejected: ${rejection.reason} (${rejection.value?.toFixed(2)})`);
+            continue;
+          }
+
+          // Execute trade
+          const edge = r.analysis.edge || 0;
+          const conf = r.analysis.confidence || 0;
+          let sizePct = 0;
+          if (Math.abs(edge) >= 0.25 && conf >= 0.6) sizePct = 1.0;
+          else if (Math.abs(edge) >= 0.15 && conf >= 0.5) sizePct = 0.6;
+          else if (Math.abs(edge) >= 0.12 && conf >= 0.4) sizePct = 0.4;
+          
+          if (sizePct > 0) {
+            const side = 'buy_no';
+            const ep = r.candidate.currentOdds?.no ?? 0;
+            if (ep > 0 && ep < 1) {
+              const cost = config.executor.maxPositionPredict * sizePct;
+              const qty = cost / ep;
+
+              const tradeId = await safeOpenTrade({
+                marketId: r.candidate.marketId,
+                eventTitle: r.candidate.eventTitle,
+                marketQuestion: r.candidate.marketQuestion,
+                side,
+                entryPrice: ep,
+                quantity: qty,
+                cost,
+                ourProbability: r.analysis.geminiPlausibility || 0.5,
+                confidence: r.analysis.confidence || 0.5,
+                geminiEdge: r.analysis.geminiPlausibility,
+                geminiConfidence: r.analysis.confidence,
+                streamType: 'black_swan',
+                oracleRisk: risks.oracleRisk,
+                washRisk: risks.washRisk,
+              });
+              if (tradeId) {
+                newTrades++;
+                console.log(`[Trade] 🦢 black_swan/buy_no ${r.candidate.marketQuestion.slice(0, 40)} @ ${(ep*100).toFixed(1)}¢ | edge ${(edge*100).toFixed(1)}% | $${cost.toFixed(0)}`);
+              }
+            }
+          }
+        }
       }
 
-      // 6. Check exits
-      const pxMap = {};
-      for (const c of candidates) {
-        pxMap[c.marketId] = {
-          yes: c.currentOdds?.yes ?? 0,
-          no: c.currentOdds?.no ?? 0,
-        };
+      // ==============================
+      // Stream 2: Multi-Outcome
+      // ==============================
+      const moToAnalyze = multiOutcomeBundles.slice(0, 3);
+      console.log(`\n[Stream 2: Multi-Outcome] Analyzing ${moToAnalyze.length} event bundles...`);
+
+      for (const bundle of moToAnalyze) {
+        const newsData = news.isEnabled() 
+          ? await news.enrichEvent({ eventId: bundle.eventId, title: bundle.eventTitle })
+          : null;
+
+        const result = await gemini.analyzeEventBundle(bundle, newsData?.summary);
+        if (!result?.analysis) continue;
+
+        const label = result.tradeable ? '🎯' : '⏭';
+        console.log(`[Gemini:MO] ${label} ${bundle.eventTitle.substring(0, 45)} | best edge: ${((result.analysis.edge || 0) * 100).toFixed(1)}%`);
+
+        // Save and potentially trade
+        if (result.tradeable && result.analysis.targetMarket) {
+          const tm = result.analysis.targetMarket;
+          await db.saveOpportunity({
+            scanRunId: runId,
+            marketId: tm.marketId,
+            eventId: bundle.eventId,
+            eventTitle: bundle.eventTitle,
+            marketQuestion: tm.question,
+            category: bundle.category,
+            yesPrice: tm.yesPrice,
+            noPrice: tm.noPrice,
+            volume24h: tm.volume24h,
+            liquidity: tm.liquidity,
+            daysToExpiry: bundle.daysToExpiry,
+            scannerScore: bundle.bundleScore,
+            signals: [{ type: 'multi_outcome', description: `Best edge in ${bundle.marketCount}-market event` }],
+            candidateType: 'multi_outcome',
+            streamType: 'multi_outcome',
+          });
+        }
       }
+
+      // ==============================
+      // Stream 3: Short Low
+      // ==============================
+      const slToAnalyze = shortLowCandidates.slice(0, 10);
+      console.log(`\n[Stream 3: Short Low] Analyzing ${slToAnalyze.length} candidates...`);
+
+      for (const c of slToAnalyze) {
+        const newsData = news.isEnabled() 
+          ? await news.enrichEvent({ eventId: c.eventId, title: c.eventTitle, marketQuestion: c.marketQuestion })
+          : null;
+
+        const result = await gemini.analyzeShortLow(c, newsData?.summary);
+        if (!result?.analysis) continue;
+
+        if (result.tradeable && !result.analysis.has_catalyst) {
+          const risks = evaluateRisk({ candidate: c, analysis: result.analysis }, config);
+          const rejection = shouldReject(risks, config);
+          
+          if (rejection.reject) continue;
+
+          // Short = buy NO
+          const side = 'buy_no';
+          const ep = c.currentOdds?.no ?? (1 - (c.currentOdds?.yes ?? 0));
+          const overpricing = result.analysis.implied_overpricing || 0;
+          
+          let sizePct = overpricing >= 0.05 ? 0.5 : overpricing >= 0.03 ? 0.3 : 0;
+          
+          if (sizePct > 0 && ep > 0.8 && ep < 1) {
+            const cost = config.executor.maxPositionPredict * sizePct;
+            const qty = cost / ep;
+
+            // FIX: Use base_rate_estimate from Gemini (not estimated_probability!)
+            // base_rate_estimate = Gemini's estimate of YES probability
+            // e.g., 0.004 means YES has 0.4% real probability
+            const baseRate = result.analysis.base_rate_estimate || 0.01;  // Default 1% if missing
+            const pNo = 1 - baseRate;  // P(NO) = 99% if base_rate = 1%
+            
+            console.log(`[DEBUG:SL] ${c.marketQuestion.slice(0, 40)} | base_rate=${(baseRate*100).toFixed(2)}% | P(NO)=${(pNo*100).toFixed(1)}% | NO_price=${(ep*100).toFixed(1)}¢`);
+            
+            const tradeId = await safeOpenTrade({
+              marketId: c.marketId,
+              eventTitle: c.eventTitle,
+              marketQuestion: c.marketQuestion,
+              side,
+              entryPrice: ep,
+              quantity: qty,
+              cost,
+              ourProbability: pNo,  // P(NO) = 1 - base_rate
+              confidence: result.analysis.confidence || 0.5,
+              geminiEdge: overpricing,
+              streamType: 'short_low',
+              oracleRisk: risks.oracleRisk,
+              washRisk: risks.washRisk,
+            });
+            if (tradeId) {
+              newTrades++;
+              console.log(`[Trade] 💰 short_low/buy_no ${c.marketQuestion.slice(0, 40)} @ ${(ep*100).toFixed(1)}¢ | overpricing ${(overpricing*100).toFixed(1)}% | $${cost.toFixed(0)}`);
+            }
+          }
+        }
+      }
+
+      // ==============================
+      // Stream 4: Breakout (news-driven)
+      // ==============================
+      // Only analyze if we have news enrichment
+      if (news.isEnabled()) {
+        const breakoutToAnalyze = breakoutCandidates.slice(0, 5);
+        console.log(`\n[Stream 4: Breakout] Checking ${breakoutToAnalyze.length} candidates for news triggers...`);
+
+        for (const c of breakoutToAnalyze) {
+          const newsData = await news.enrichEvent({ eventId: c.eventId, title: c.eventTitle, marketQuestion: c.marketQuestion });
+          
+          // Only proceed if there's significant news
+          if (!newsData || newsData.severity < 0.5) continue;
+
+          console.log(`[Breakout] 📰 ${c.marketQuestion.slice(0, 40)} — news severity: ${(newsData.severity * 100).toFixed(0)}%`);
+
+          // Use ensemble for high-severity news events
+          const result = await ensemble.analyzeWithEnsemble(c, newsData.summary);
+          if (!result?.analysis) continue;
+
+          const edge = result.analysis.edge || 0;
+          if (edge >= (config.analyzer.minEdgeBreakout || 0.15) && result.analysis.recommendation === 'buy_yes') {
+            const risks = evaluateRisk(result, config);
+            const rejection = shouldReject(risks, config);
+            
+            if (!rejection.reject) {
+              const ep = c.currentOdds?.yes ?? 0;
+              const sizePct = edge >= 0.25 ? 0.8 : edge >= 0.15 ? 0.5 : 0;
+              
+              if (sizePct > 0 && ep > 0 && ep < 0.5) {
+                const cost = config.executor.maxPositionPredict * sizePct;
+                const qty = cost / ep;
+
+                const tradeId = await safeOpenTrade({
+                  marketId: c.marketId,
+                  eventTitle: c.eventTitle,
+                  marketQuestion: c.marketQuestion,
+                  side: 'buy_yes',
+                  entryPrice: ep,
+                  quantity: qty,
+                  cost,
+                  ourProbability: result.analysis.estimatedProbability || 0.5,
+                  confidence: result.analysis.confidence || 0.5,
+                  geminiEdge: edge,
+                  streamType: 'breakout',
+                  oracleRisk: risks.oracleRisk,
+                  washRisk: risks.washRisk,
+                });
+                if (tradeId) {
+                  newTrades++;
+                  console.log(`[Trade] 🔥 breakout/buy_yes ${c.marketQuestion.slice(0, 40)} @ ${(ep*100).toFixed(1)}¢ | edge ${(edge*100).toFixed(1)}% | $${cost.toFixed(0)}`);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // ==============================
+      // Check exits (using new exit-manager)
+      // ==============================
+      const openTrades = await db.getOpenTrades();
       let exitCount = 0;
+
+      // Build price map from fresh scan data
+      const priceMap = {};
+      for (const c of [...blackSwanCandidates, ...shortLowCandidates, ...breakoutCandidates]) {
+        priceMap[c.marketId] = { yes: c.currentOdds?.yes ?? 0, no: c.currentOdds?.no ?? 0 };
+      }
+
       for (const t of openTrades) {
-        const px = pxMap[t.market_id];
+        const px = priceMap[t.market_id];
         if (!px) continue;
-        const cur = t.side === 'buy_yes' ? px.yes : px.no;
+
+        // Current YES price (exit-manager expects YES price)
+        const currentYesPrice = px.yes;
         const ep = Number(t.entry_price);
         const qty = Number(t.quantity);
         const cost = Number(t.cost);
+        const streamType = t.strategy_type || t.stream_type || 'standard';
 
-        let reason = null;
-        if (cur >= ep * config.executor.takeProfitMultiple) reason = 'take_profit';
-        else if (cur <= ep * (1 - config.executor.stopLossPercent)) reason = 'stop_loss';
-        else if (t.opened_at && (Date.now() - new Date(t.opened_at).getTime()) > config.executor.maxHoldingDays * 86400000) reason = 'time_limit';
-        
-        if (reason) {
-          const rev = cur * qty;
-          const pnl = rev - cost;
+        // Use new exit-manager for comprehensive exit checks
+        const exitCheck = checkExit(
+          { ...t, strategy_type: streamType },
+          currentYesPrice,
+          null  // We don't have updated probability estimate here
+        );
+
+        if (exitCheck.shouldExit) {
+          // Calculate P&L based on side
+          let exitPrice, exitValue;
+          if (t.side === 'buy_yes') {
+            exitPrice = currentYesPrice;
+            exitValue = currentYesPrice * qty;
+          } else if (t.side === 'buy_no') {
+            exitPrice = 1 - currentYesPrice;  // NO price
+            exitValue = (1 - currentYesPrice) * qty;
+          } else {
+            exitPrice = currentYesPrice;
+            exitValue = currentYesPrice * qty;
+          }
+          
+          const pnl = exitValue - cost;
+          
           await db.closeTrade(t.id, {
-            exitPrice: cur, revenue: rev, reason, pnl, roi: cost > 0 ? pnl/cost : 0,
+            exitPrice,
+            revenue: exitValue,
+            reason: exitCheck.reason,
+            pnl,
+            roi: cost > 0 ? pnl / cost : 0,
           });
+          
           exitCount++;
-          console.log(`[Trade] ${pnl >= 0 ? '💰' : '🛑'} ${reason}: ${t.market_question?.slice(0,40)} | P&L $${pnl.toFixed(2)}`);
+          const emoji = pnl >= 0 ? '💰' : '🛑';
+          const urgencyEmoji = exitCheck.urgency === 'critical' ? '🚨' : exitCheck.urgency === 'high' ? '⚠️' : '';
+          console.log(`[Exit] ${emoji}${urgencyEmoji} ${exitCheck.reason.split(':')[0]}: ${t.market_question?.slice(0, 35)} | P&L $${pnl.toFixed(2)}`);
         }
+      }
+      
+      // Log exit config being used
+      if (exitCount > 0) {
+        console.log(`[Exit] Closed ${exitCount} positions using exit-manager v2`);
       }
 
       const elapsed = Date.now() - t0;
       await db.completeScanRun(runId, {
-        events: candidates.length, markets: candidates.length,
-        candidates: savedOpps.length, elapsedMs: elapsed,
+        events: blackSwanCandidates.length + shortLowCandidates.length,
+        markets: blackSwanCandidates.length + shortLowCandidates.length + multiOutcomeBundles.reduce((s, b) => s + b.marketCount, 0),
+        candidates: savedOpps.length,
+        elapsedMs: elapsed,
       });
 
+      // Update open position prices
+      await updateOpenPositionPrices(db);
+
       const stats = await db.getTradeStats();
-      console.log(`[Done] ${elapsed}ms | ${savedOpps.length} opps | +${newCount} -${exitCount} trades | P&L $${Number(stats.total_pnl).toFixed(2)}`);
+      const unrealizedPnl = await db.getTotalUnrealizedPnl();
+      console.log(`\n[Done] ${elapsed}ms | +${newTrades} -${exitCount} trades | Open: ${stats.open_trades} | Realized P&L: $${Number(stats.total_pnl).toFixed(2)} | Unrealized: $${unrealizedPnl.toFixed(2)}`);
 
     } catch (err) {
       console.error('[Error]', err);
@@ -193,7 +532,7 @@ async function main() {
   const interval = setInterval(runScanCycle, config.scanner.fullScanIntervalMs);
   setInterval(() => scanner.pruneHistory(), 3600000);
 
-  console.log(`\n[Running] Next scan in ${config.scanner.fullScanIntervalMs/1000}s | Dashboard: http://localhost:${dashPort}`);
+  console.log(`\n[Running] Next scan in ${config.scanner.fullScanIntervalMs / 1000}s | Dashboard: http://localhost:${dashPort}`);
 
   for (const sig of ['SIGINT', 'SIGTERM']) {
     process.on(sig, async () => {

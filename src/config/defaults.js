@@ -1,86 +1,155 @@
 /**
- * Default configuration — all thresholds are configurable.
- * Override via environment variables or config file.
+ * Poly Asymmetric v3 — Configuration
+ * All thresholds are configurable via environment variables.
  */
 export const CONFIG = {
   // === Market Scanner ===
   scanner: {
     // Scan interval (ms)
     fullScanIntervalMs: 5 * 60 * 1000,      // 5 min: full event scan
-    watchedUpdateIntervalMs: 60 * 1000,       // 1 min: update watched markets
+    watchedUpdateIntervalMs: 60 * 1000,     // 1 min: update watched markets
 
     // Event-level filters
-    minEventVolume: 1_000_000,                // $1M minimum event total volume
-    minEventVolume24h: 50_000,                // $50k minimum 24h event volume (active)
+    minEventVolume: 1_000_000,              // $1M minimum event total volume
+    minEventVolume24h: 50_000,              // $50k minimum 24h event volume
 
     // Market-level filters
-    minMarketVolume24h: 10_000,               // $10k min 24h volume per market
-    minLiquidity: 20_000,                     // $20k min liquidity (hard filter)
+    minMarketVolume24h: 10_000,             // $10k min 24h volume per market
+    minLiquidity: 20_000,                   // $20k min liquidity (hard filter)
 
     // Expiry filter
-    minDaysToExpiry: 3,                       // Ignore markets expiring within 3 days
+    minDaysToExpiry: 3,                     // Ignore markets expiring within 3 days
+    maxDaysToExpiry: 365,                   // Ignore markets expiring beyond 1 year
 
-    // Extreme pricing detection (absolute)
-    extremeLowPrice: 0.15,                    // < 15¢ = extreme low ceiling
-    extremeHighPrice: 0.95,                   // > 95¢ = extreme high
+    // Extreme pricing detection
+    extremeLowPrice: 0.15,                  // < 15¢ = extreme low ceiling
+    extremeHighPrice: 0.85,                 // > 85¢ = extreme high (black swan)
 
-    // Sweet spot for asymmetric plays
-    minPriceForOpportunity: 0.005,            // 0.5¢ floor — below this no liquidity
-    maxPriceForExtremeLow: 0.15,              // 15¢ ceiling — above this not "extreme" enough
+    // Black swan detection
+    blackSwanMinYesPrice: 0.85,             // YES ≥ 85¢ → evaluate buying NO
+    blackSwanMaxNoPrice: 0.20,              // NO ≤ 20¢ → affordable entry
 
-    // Price disruption detection (relative)
-    priceVelocityThreshold24h: 0.05,          // 5% price change in 24h = disruption
-    priceVelocityThreshold1h: 0.03,           // 3% price change in 1h = fast move
-    priceAccelerationThreshold: 0.02,         // acceleration (change in velocity)
+    // Multi-outcome event analysis
+    multiOutcomeMinMarkets: 3,              // ≥3 sub-markets = multi-outcome
+    multiOutcomeMaxAnalyze: 15,             // Analyze up to 15 sub-markets
 
-    // Category score weights (news-driven > stable outcomes)
+    // Skip numerical predictions (quant-friendly markets)
+    skipNumericalPredictions: true,
+
+    // Wash trading risk threshold (0-1)
+    maxWashRiskScore: 0.6,                  // Skip markets with wash risk > 0.6
+
+    // NegRisk arbitrage
+    negRiskMinOverround: 0.025,             // 2.5% minimum arbitrage profit after fees
+    negRiskMinDepth: 500,                   // $500 minimum orderbook depth
+
+    // Category score weights (updated for v3)
     categoryWeights: {
       geopolitics: 2.0,
       economics: 2.0,
       politics: 2.0,
       tech: 1.5,
-      crypto: 1.0,
+      entertainment: 1.5,    // LLM advantage largest here
+      crypto: 0.8,           // 15min markets have 3.15% taker fee
       other: 1.0,
-      sports: 0.5,
-      social: 0.5,
+      sports: 0.3,           // 45% wash trading rate
+      social: 0.3,           // High manipulation
     },
 
     // API
     polymarketGammaBaseUrl: 'https://gamma-api.polymarket.com',
+    polymarketClobWsUrl: 'wss://ws-subscriptions-clob.polymarket.com',
     maxEventsPerScan: 200,
     maxMarketsPerEvent: 50,
   },
 
-  // === Gemini Analyzer ===
+  // === Multi-Model Analyzer ===
   analyzer: {
-    // Minimum edge to flag as opportunity (raised from 10% — don't trust small edges)
-    minEdge: 0.20,                            // 20% edge minimum
-    // Confidence threshold
-    minConfidence: 0.65,                      // 65% confidence from Gemini
-    // Probability compression (tanh-style clamp)
-    // Gemini should never output extreme probabilities — clamp to this range
-    probClampMin: 0.05,                       // floor: never below 5%
-    probClampMax: 0.95,                       // ceiling: never above 95%
-    // Max concurrent analyses
-    maxConcurrentAnalyses: 5,
+    // Stream-specific edge thresholds
+    minEdgeBlackSwan: 0.12,                 // 12% (lowered from 20% with multi-model)
+    minEdgeMultiOutcome: 0.06,              // 6% (lowered from 8%)
+    minEdgeShortLow: 0.03,                  // 3% overpricing to short
+    minEdgeBreakout: 0.15,                  // 15% for news-driven breakout
+
+    // Confidence thresholds
+    minConfidence: 0.50,                    // 50% (lowered from 65% with multi-model)
+    minConfidenceForClaude: 0.10,           // Gemini edge >= 10% escalates to Claude/Kimi
+
+    // Probability compression (wider range with multi-model)
+    probClampMin: 0.03,                     // 3% floor
+    probClampMax: 0.97,                     // 97% ceiling
+
+    // Overconfidence shrinkage factors
+    geminiShrinkage: 0.35,                  // Gemini shrink toward 50%
+    claudeShrinkage: 0.25,                  // Claude more calibrated
+    kimiShrinkage: 0.30,                    // Kimi in between
+
+    // Ensemble weights
+    geminiWeight: 0.30,
+    claudeWeight: 0.35,
+    kimiWeight: 0.35,
+
+    // Oracle risk threshold
+    maxOracleRisk: 0.7,                     // Skip events with oracle risk > 0.7
+
     // Rate limiting
-    analysisIntervalMs: 2000,                 // 2s between API calls
+    maxConcurrentGemini: 4,
+    maxConcurrentClaude: 1,
+    maxConcurrentKimi: 2,
+    analysisIntervalMs: 1500,               // 1.5s between batches
+  },
+
+  // === News Enricher ===
+  news: {
+    enabled: true,
+    provider: 'gnews',                      // 'gnews' (free) or 'newsapi' (paid)
+    maxArticles: 5,                         // Max articles per event
+    hoursLookback: 48,                      // Look back 48 hours
+    summarizeWithGemini: true,              // Use Gemini Flash for summaries
   },
 
   // === Trade Execution ===
   executor: {
-    // Position sizing
-    maxPositionPerMarket: 100,                // $100 max per market
-    maxTotalExposure: 1000,                   // $1000 total portfolio
-    maxPositionsOpen: 10,                     // max simultaneous positions
+    // Paper trading capital
+    paperCapital: 10000,                    // $10,000 paper trading capital
 
-    // Exit rules
-    takeProfitMultiple: 3.0,                  // 3x entry price = take profit
-    stopLossPercent: 0.50,                    // 50% loss = stop
-    maxHoldingDays: 30,                       // force exit after 30 days
+    // Position sizing by stream
+    maxPositionArb: 500,                    // NegRisk arbitrage (no prediction risk)
+    maxPositionPredict: 200,                // Prediction-based trades
+
+    // Portfolio limits
+    maxTotalExposure: 5000,                 // $5000 total (50% of capital)
+    maxCategoryExposure: 1500,              // $1500 max per category
+    maxOpenPositions: 25,                   // 25 max
+
+    // Slippage
+    maxSlippage: 0.05,                      // 5% max acceptable slippage
+
+    // Stream-specific exit rules
+    exits: {
+      blackSwan: {
+        takeProfit: 2.0,                    // 2x (down from 3x - more realistic)
+        stopLoss: 0.4,                      // -60%
+        maxDays: 21,                        // 21 days (down from 30)
+      },
+      multiOutcome: {
+        takeProfit: 2.5,
+        stopLoss: 0.5,
+        maxDays: 30,
+      },
+      shortLow: {
+        stopTrigger: 0.25,                  // Exit if YES rises to 25¢
+        maxDays: null,                      // Hold to expiry
+      },
+      breakout: {
+        takeProfit: 3.0,
+        stopLoss: 0.3,                      // Tight stop - news should move fast
+        maxDays: 14,                        // Short horizon
+      },
+    },
 
     // Mode
-    paperTrading: true,                       // start in simulation mode
+    paperTrading: true,
   },
 
   // === Database ===
@@ -102,13 +171,10 @@ export function loadConfig(overrides = {}) {
   // Env overrides
   if (process.env.MIN_EVENT_VOLUME) config.scanner.minEventVolume = Number(process.env.MIN_EVENT_VOLUME);
   if (process.env.MIN_LIQUIDITY) config.scanner.minLiquidity = Number(process.env.MIN_LIQUIDITY);
-  if (process.env.EXTREME_LOW_PRICE) config.scanner.extremeLowPrice = Number(process.env.EXTREME_LOW_PRICE);
-  if (process.env.EXTREME_HIGH_PRICE) config.scanner.extremeHighPrice = Number(process.env.EXTREME_HIGH_PRICE);
   if (process.env.PAPER_TRADING) config.executor.paperTrading = process.env.PAPER_TRADING !== 'false';
-  if (process.env.DB_HOST) config.db.host = process.env.DB_HOST;
-  if (process.env.DB_DATABASE) config.db.database = process.env.DB_DATABASE;
+  if (process.env.NEWS_PROVIDER) config.news.provider = process.env.NEWS_PROVIDER;
+  if (process.env.NEWS_ENABLED) config.news.enabled = process.env.NEWS_ENABLED === 'true';
 
-  // Deep merge overrides
   return deepMerge(config, overrides);
 }
 

@@ -1,339 +1,525 @@
 /**
- * Market Scanner — Layer 1 & 2 of the funnel
+ * Market Scanner v3 — Five candidate types
  *
  * Layer 1: Event-level filtering (volume, activity)
- * Layer 2: Market-level extreme pricing & disruption detection
+ * Layer 2: Market-level signals + risk filtering
+ * Layer 3: NegRisk arbitrage scanning
  *
- * Outputs: Opportunity candidates for Gemini analysis
+ * Five output streams:
+ *   0. negrisk_arb    — Dutch book arbitrage (no LLM needed)
+ *   1. black_swan     — High-certainty reversal (buy NO)
+ *   2. multi_outcome  — Distribution divergence in multi-option events
+ *   3. short_low      — Overpriced low-probability contracts (sell YES)
+ *   4. breakout       — News-driven fundamental shift (buy YES)
  */
 
 import { PolymarketAPI } from './polymarket-api.js';
+import { calculateWashRisk } from '../risk/wash-detector.js';
+import { assessOracleRisk } from '../risk/oracle-risk.js';
 
 export class MarketScanner {
   constructor(config, db = null) {
     this.config = config.scanner;
+    this.analyzerConfig = config.analyzer || {};
     this.api = new PolymarketAPI(this.config.polymarketGammaBaseUrl);
     this.db = db;
-
-    // In-memory price history for velocity calculation
-    // { marketId: [{ timestamp, yesPrice, noPrice }] }
     this.priceHistory = new Map();
   }
 
   /**
-   * Full scan: find all opportunity candidates
-   * @returns {Promise<Array<OpportunityCandidate>>}
+   * Full scan: find all opportunity candidates across five streams
    */
   async scan() {
     const startTime = Date.now();
-    const candidates = [];
 
-    console.log('[Scanner] Starting full scan...');
+    const candidates = [];       // Stream 1: black_swan
+    const multiOutcomeBundles = []; // Stream 2: multi_outcome
+    const shortLowCandidates = [];  // Stream 3: short_low
+    const breakoutCandidates = [];  // Stream 4: breakout (needs news trigger)
+    const negRiskCandidates = [];   // Stream 0: negrisk_arb
 
-    // Layer 1: Fetch events meeting volume thresholds
+    console.log('[Scanner] Starting v3 full scan...');
+
     let eventCount = 0;
     let marketCount = 0;
-    let skippedExpiring = 0;
-    let skippedLowActivity = 0;
-    let skippedPriceTooLow = 0;
+    let stats = { 
+      skippedExpiring: 0, 
+      skippedTooFar: 0, 
+      skippedNumerical: 0,
+      skippedWashRisk: 0,
+      skippedOracleRisk: 0,
+    };
 
-    const minExpiryMs = this.config.minDaysToExpiry * 24 * 60 * 60 * 1000;
+    const minExpiryMs = this.config.minDaysToExpiry * 86400000;
+    const maxExpiryMs = (this.config.maxDaysToExpiry || 365) * 86400000;
+
+    // Collect NegRisk events separately
+    const negRiskEvents = new Map();
 
     for await (const event of this.api.getAllEvents({
       limit: 100,
       order: 'volume24hr',
       ascending: false,
     })) {
-      // Check event-level volume
       const eventVolume = Number(event.volume) || 0;
-
-      if (eventVolume < this.config.minEventVolume) {
-        continue;
-      }
+      if (eventVolume < this.config.minEventVolume) continue;
 
       eventCount++;
-
-      // Layer 2: Scan individual markets within the event
       const markets = event.markets || [];
+      const validMarkets = [];
+
+      // Check if this is a NegRisk event (multi-outcome with mutual exclusivity)
+      const isNegRiskEvent = event.negRisk === true || markets.length >= 3;
+      if (isNegRiskEvent) {
+        negRiskEvents.set(event.id, { event, markets: [] });
+      }
+
       for (const market of markets) {
         marketCount++;
 
-        // Skip markets expiring within minDaysToExpiry (prices naturally converge to 0/1)
+        // --- Basic filters ---
         const endDate = market.endDate ? new Date(market.endDate) : null;
-        if (endDate && (endDate.getTime() - Date.now()) < minExpiryMs) {
-          skippedExpiring++;
+        const msToExpiry = endDate ? (endDate.getTime() - Date.now()) : null;
+
+        if (msToExpiry !== null && msToExpiry < minExpiryMs) {
+          stats.skippedExpiring++;
+          continue;
+        }
+        if (msToExpiry !== null && msToExpiry > maxExpiryMs) {
+          stats.skippedTooFar++;
           continue;
         }
 
-        const opportunity = this._analyzeMarket(market, event);
-        if (opportunity) {
-          if (opportunity._skippedPriceTooLow) {
-            skippedPriceTooLow++;
-          } else {
-            candidates.push(opportunity);
-          }
+        const liquidity = Number(market.liquidityNum) || 0;
+        if (liquidity < this.config.minLiquidity) continue;
+
+        // Skip numerical predictions
+        if (this.config.skipNumericalPredictions && this._isNumericalPrediction(market)) {
+          stats.skippedNumerical++;
+          continue;
         }
+
+        // Calculate risk scores
+        const washRisk = calculateWashRisk({
+          volume24h: market.volume24hr,
+          liquidity,
+          category: this._categorizeEvent(event, market),
+          daysToExpiry: msToExpiry ? Math.round(msToExpiry / 86400000) : null,
+          currentOdds: this._parsePricesAsOdds(market),
+        });
+
+        if (washRisk > (this.config.maxWashRiskScore || 0.6)) {
+          stats.skippedWashRisk++;
+          continue;
+        }
+
+        const oracleRisk = assessOracleRisk({
+          title: event.title,
+          description: market.description,
+          category: this._categorizeEvent(event, market),
+          resolutionSource: market.resolutionSource,
+        });
+
+        if (oracleRisk > (this.analyzerConfig.maxOracleRisk || 0.7)) {
+          stats.skippedOracleRisk++;
+          continue;
+        }
+
+        // Build market object with risk scores
+        const marketObj = {
+          ...market,
+          washRisk,
+          oracleRisk,
+          category: this._categorizeEvent(event, market),
+          daysToExpiry: msToExpiry ? Math.round(msToExpiry / 86400000) : null,
+        };
+
+        validMarkets.push(marketObj);
+
+        // Add to NegRisk event if applicable
+        if (negRiskEvents.has(event.id)) {
+          negRiskEvents.get(event.id).markets.push(marketObj);
+        }
+
+        // --- Stream 1: Black Swan (high-certainty reversal) ---
+        const blackSwan = this._detectBlackSwan(marketObj, event);
+        if (blackSwan) candidates.push(blackSwan);
+
+        // --- Stream 3: Short Low (overpriced low-probability) ---
+        const shortLow = this._detectShortLow(marketObj, event);
+        if (shortLow) shortLowCandidates.push(shortLow);
+
+        // --- Stream 4: Breakout candidates (all low-price contracts for news check) ---
+        const breakout = this._detectBreakoutCandidate(marketObj, event);
+        if (breakout) breakoutCandidates.push(breakout);
       }
 
-      // Safety limit
+      // --- Stream 2: Multi-Outcome Bundles ---
+      if (validMarkets.length >= (this.config.multiOutcomeMinMarkets || 3)) {
+        const bundle = this._buildEventBundle(event, validMarkets);
+        if (bundle) multiOutcomeBundles.push(bundle);
+      }
+
       if (eventCount >= this.config.maxEventsPerScan) break;
     }
 
-    const elapsed = Date.now() - startTime;
-    console.log(`[Scanner] Scan complete: ${eventCount} events, ${marketCount} markets → ${candidates.length} candidates (${elapsed}ms)`);
-    console.log(`[Scanner] Skipped: ${skippedExpiring} expiring soon, ${skippedPriceTooLow} price too low`);
-
-    // Event-level deduplication: keep only the top-scoring market per event
-    // This prevents concentrated risk (e.g., 7 Iran strike dates = same exposure)
-    const deduped = this._deduplicateByEvent(candidates);
-    const dedupedCount = candidates.length - deduped.length;
-    if (dedupedCount > 0) {
-      console.log(`[Scanner] Deduped: removed ${dedupedCount} duplicate event markets`);
+    // --- Stream 0: NegRisk Arbitrage ---
+    for (const [eventId, { event, markets }] of negRiskEvents) {
+      if (markets.length < 3) continue;
+      const arb = this._detectNegRiskArbitrage(event, markets);
+      if (arb) negRiskCandidates.push(arb);
     }
 
-    // Sort candidates by opportunity score (best first)
-    deduped.sort((a, b) => b.opportunityScore - a.opportunityScore);
+    const elapsed = Date.now() - startTime;
 
-    return deduped;
+    // Sort by score
+    candidates.sort((a, b) => b.opportunityScore - a.opportunityScore);
+    multiOutcomeBundles.sort((a, b) => b.bundleScore - a.bundleScore);
+    shortLowCandidates.sort((a, b) => b.opportunityScore - a.opportunityScore);
+    breakoutCandidates.sort((a, b) => b.opportunityScore - a.opportunityScore);
+    negRiskCandidates.sort((a, b) => b.arbProfit - a.arbProfit);
+
+    console.log(`[Scanner] ${elapsed}ms | ${eventCount} events, ${marketCount} markets`);
+    console.log(`[Scanner] Results: ${negRiskCandidates.length} negrisk, ${candidates.length} black_swan, ${multiOutcomeBundles.length} multi, ${shortLowCandidates.length} short_low, ${breakoutCandidates.length} breakout`);
+    console.log(`[Scanner] Skipped: ${stats.skippedExpiring} expiring, ${stats.skippedTooFar} far, ${stats.skippedNumerical} numerical, ${stats.skippedWashRisk} wash, ${stats.skippedOracleRisk} oracle`);
+
+    return {
+      negRiskCandidates,
+      candidates,           // black_swan
+      multiOutcomeBundles,  // multi_outcome
+      shortLowCandidates,   // short_low
+      breakoutCandidates,   // breakout
+    };
   }
 
-  /**
-   * Layer 2: Analyze a single market for opportunity signals
-   * @returns {OpportunityCandidate|null}
-   */
-  _analyzeMarket(market, event) {
+  // =====================================================
+  // Stream 0: NegRisk Arbitrage
+  // =====================================================
+
+  _detectNegRiskArbitrage(event, markets) {
+    if (markets.length < 3) return null;
+
+    // Calculate sum of YES prices (should equal ~1.0)
+    let sumYes = 0;
+    let sumNo = 0;
+    const outcomes = [];
+
+    for (const market of markets) {
+      const prices = this._parsePrices(market.outcomePrices);
+      if (!prices || prices.length < 2) continue;
+
+      const yesPrice = prices[0];
+      const noPrice = prices[1] || (1 - yesPrice);
+
+      sumYes += yesPrice;
+      sumNo += noPrice;
+
+      outcomes.push({
+        marketId: market.id,
+        question: market.question,
+        yesPrice,
+        noPrice,
+        liquidity: Number(market.liquidityNum) || 0,
+      });
+    }
+
+    // Calculate overround and arbitrage opportunity
+    const overround = sumYes - 1.0;  // Positive = sell all YES profitable
+    const underround = 1.0 - sumNo;   // Positive = buy all NO profitable
+
+    // Polymarket fees: ~2% on winning side + ~0.5% NegRisk conversion
+    const fees = 0.025;
+
+    // Check for arbitrage
+    let arbProfit = 0;
+    let arbType = null;
+
+    if (sumNo < 1.0 - fees) {
+      // Buy all NOs for less than $1, guaranteed $1 payout
+      arbProfit = 1.0 - sumNo - fees;
+      arbType = 'buy_all_no';
+    } else if (overround > fees) {
+      // Overround: can sell all YES and profit
+      arbProfit = overround - fees;
+      arbType = 'sell_overround';
+    }
+
+    const minArb = this.config.negRiskMinOverround || 0.025;
+    if (arbProfit < minArb) return null;
+
+    // Check total liquidity
+    const totalLiquidity = outcomes.reduce((s, o) => s + o.liquidity, 0);
+    if (totalLiquidity < (this.config.negRiskMinDepth || 500)) return null;
+
+    return {
+      candidateType: 'negrisk_arb',
+      eventId: event.id,
+      eventTitle: event.title,
+      eventSlug: event.slug,
+      outcomes,
+      marketCount: outcomes.length,
+      sumYes,
+      sumNo,
+      overround,
+      arbProfit,
+      arbType,
+      totalLiquidity,
+      scannedAt: new Date().toISOString(),
+    };
+  }
+
+  // =====================================================
+  // Stream 1: Black Swan Detection
+  // =====================================================
+
+  _detectBlackSwan(market, event) {
     const prices = this._parsePrices(market.outcomePrices);
-    const outcomes = this._parseOutcomes(market.outcomes);
-    if (!prices || prices.length === 0) return null;
+    if (!prices || prices.length !== 2) return null;
+
+    const yesPrice = prices[0];
+    const noPrice = prices[1] || (1 - yesPrice);
+
+    const minYes = this.config.blackSwanMinYesPrice || 0.85;
+    const maxNo = this.config.blackSwanMaxNoPrice || 0.20;
+
+    if (yesPrice < minYes || noPrice > maxNo) return null;
+
+    const volume24h = Number(market.volume24hr) || 0;
+    if (volume24h < this.config.minMarketVolume24h) return null;
+
+    const category = market.category || this._categorizeEvent(event, market);
+    const categoryWeight = this.config.categoryWeights?.[category] ?? 1.0;
+    const daysToExpiry = market.daysToExpiry || 30;
+
+    let opportunityScore = 0;
+    opportunityScore += (yesPrice - 0.80) * 100;
+    opportunityScore += Math.min(daysToExpiry / 30, 3) * 10;
+    opportunityScore *= categoryWeight;
+    opportunityScore += this._scoreKeywords(event, market);
+
+    const signals = [{
+      type: 'black_swan',
+      yesPrice,
+      noPrice,
+      daysToExpiry,
+      description: `YES at ${(yesPrice * 100).toFixed(1)}¢, NO at ${(noPrice * 100).toFixed(1)}¢ — ${daysToExpiry}d to expiry. Reversal = ${Math.round(1/noPrice)}x`,
+    }];
+
+    return this._buildCandidate(market, event, {
+      candidateType: 'black_swan',
+      signals,
+      opportunityScore: Math.round(opportunityScore * 10) / 10,
+      category,
+      categoryWeight,
+    });
+  }
+
+  // =====================================================
+  // Stream 3: Short Low (Overpriced Low-Probability)
+  // =====================================================
+
+  _detectShortLow(market, event) {
+    const prices = this._parsePrices(market.outcomePrices);
+    if (!prices || prices.length < 2) return null;
+
+    const yesPrice = prices[0];
+    
+    // Only low-price contracts (< 10¢)
+    if (yesPrice >= 0.10 || yesPrice < 0.005) return null;
+
+    const volume24h = Number(market.volume24hr) || 0;
+    if (volume24h < this.config.minMarketVolume24h) return null;
+
+    // Don't short contracts close to expiry (natural convergence)
+    const daysToExpiry = market.daysToExpiry;
+    if (daysToExpiry !== null && daysToExpiry < 7) return null;
+
+    const category = market.category || this._categorizeEvent(event, market);
+    
+    // Sports have 45% wash rate, skip for shorting
+    if (category === 'sports') return null;
+
+    const categoryWeight = this.config.categoryWeights?.[category] ?? 1.0;
+
+    // Historical base rate for sub-10¢ contracts is ~0.4%
+    const impliedOverpricing = yesPrice - 0.004;
+
+    let opportunityScore = 0;
+    opportunityScore += impliedOverpricing * 200;  // Higher overpricing = better
+    opportunityScore += Math.min(daysToExpiry || 30, 60) / 10;  // Longer = more decay
+    opportunityScore *= categoryWeight;
+
+    const signals = [{
+      type: 'short_low',
+      yesPrice,
+      impliedOverpricing,
+      daysToExpiry,
+      description: `YES at ${(yesPrice * 100).toFixed(2)}¢ vs ~0.4% base rate — ${((impliedOverpricing) * 100).toFixed(1)}% overpriced`,
+    }];
+
+    return this._buildCandidate(market, event, {
+      candidateType: 'short_low',
+      signals,
+      opportunityScore: Math.round(opportunityScore * 10) / 10,
+      category,
+      categoryWeight,
+      impliedOverpricing,
+    });
+  }
+
+  // =====================================================
+  // Stream 4: Breakout Candidate (for news-driven analysis)
+  // =====================================================
+
+  _detectBreakoutCandidate(market, event) {
+    const prices = this._parsePrices(market.outcomePrices);
+    if (!prices || prices.length < 2) return null;
+
+    const yesPrice = prices[0];
+    
+    // Only low-price contracts that could break out
+    if (yesPrice >= 0.15 || yesPrice < 0.005) return null;
 
     const volume24h = Number(market.volume24hr) || 0;
     const liquidity = Number(market.liquidityNum) || 0;
-    const totalVolume = Number(market.volumeNum) || 0;
 
-    // Hard filters
-    if (volume24h < this.config.minMarketVolume24h) return null;
-    if (liquidity < this.config.minLiquidity) return null;
+    // Need decent liquidity for breakout trades
+    if (liquidity < this.config.minLiquidity * 1.5) return null;
 
-    // Detect opportunities
-    const signals = [];
-    let opportunityScore = 0;
-
-    // For binary markets (YES/NO), only analyze the low-priced side
-    const isBinaryMarket = prices.length === 2;
-
-    for (let i = 0; i < prices.length; i++) {
-      const price = prices[i];
-      const outcome = outcomes[i] || `Outcome ${i}`;
-
-      // In binary markets, skip the >50¢ side (it's just the inverse)
-      if (isBinaryMarket && price > 0.50) continue;
-
-      // Signal 1: Extreme low pricing — SWEET SPOT only (0.5¢ to 15¢)
-      const minPrice = this.config.minPriceForOpportunity || 0.005;
-      const maxPrice = this.config.maxPriceForExtremeLow || 0.15;
-
-      if (price >= minPrice && price <= maxPrice) {
-        const extremity = 1 - (price / maxPrice); // 0-1, higher = more extreme
-        signals.push({
-          type: 'extreme_low',
-          outcome,
-          price,
-          extremity,
-          description: `${outcome} at ${(price * 100).toFixed(2)}¢ — sweet spot for asymmetric play`,
-        });
-        opportunityScore += 20 + (extremity * 15);
-      }
-    }
-
-    // For multi-outcome markets (>2 outcomes), also check moderate underpricing
-    if (!isBinaryMarket) {
-      for (let i = 0; i < prices.length; i++) {
-        const price = prices[i];
-        const outcome = outcomes[i] || `Outcome ${i}`;
-        const minPrice = this.config.minPriceForOpportunity || 0.005;
-        // Moderate underpricing in multi-outcome (15-25¢ range)
-        if (price > 0.15 && price <= 0.25 && price >= minPrice) {
-          signals.push({
-            type: 'moderate_low',
-            outcome,
-            price,
-            description: `${outcome} at ${(price * 100).toFixed(1)}¢ in multi-outcome market — worth evaluating`,
-          });
-          opportunityScore += 10;
-        }
-      }
-    }
-
-    // Signal 2: Price velocity (disruption detection)
-    const velocity = this._calculateVelocity(market);
-    if (velocity) {
-      if (Math.abs(velocity.change24h) >= this.config.priceVelocityThreshold24h) {
-        signals.push({
-          type: 'price_disruption',
-          change: velocity.change24h,
-          direction: velocity.change24h > 0 ? 'up' : 'down',
-          description: `Price moved ${(velocity.change24h * 100).toFixed(1)}% in 24h — possible mispricing event`,
-        });
-        opportunityScore += 30 * Math.min(Math.abs(velocity.change24h) / 0.10, 3);
-      }
-    }
-
-    // Signal 3: Volume spike relative to liquidity
-    const volumeToLiquidity = volume24h / Math.max(liquidity, 1);
-    if (volumeToLiquidity > 5) {
-      signals.push({
-        type: 'volume_spike',
-        ratio: volumeToLiquidity,
-        description: `24h volume is ${volumeToLiquidity.toFixed(1)}x liquidity — unusual activity`,
-      });
-      opportunityScore += 10 * Math.min(volumeToLiquidity / 10, 2);
-    }
-
-    // No signals? Skip.
-    if (signals.length === 0) return null;
-
-    // Categorize the event type for filtering
-    const category = this._categorizeEvent(event, market);
-
-    // Apply category weight multiplier
+    const category = market.category || this._categorizeEvent(event, market);
     const categoryWeight = this.config.categoryWeights?.[category] ?? 1.0;
-    opportunityScore *= categoryWeight;
 
-    // Signal 4: Keyword scoring — high-uncertainty action words boost score
-    const keywordBonus = this._scoreKeywords(event, market);
-    if (keywordBonus > 0) {
-      opportunityScore += keywordBonus;
-      signals.push({
-        type: 'keyword_boost',
-        bonus: keywordBonus,
-        description: `High-uncertainty keywords detected (+${keywordBonus} score)`,
+    // Base score on potential upside and category
+    let opportunityScore = 0;
+    opportunityScore += (0.15 - yesPrice) * 100;  // Lower price = more upside
+    opportunityScore *= categoryWeight;
+    opportunityScore += this._scoreKeywords(event, market);
+
+    const signals = [{
+      type: 'breakout_candidate',
+      yesPrice,
+      description: `Low price ${(yesPrice * 100).toFixed(2)}¢ with potential for news-driven breakout`,
+    }];
+
+    return this._buildCandidate(market, event, {
+      candidateType: 'breakout',
+      signals,
+      opportunityScore: Math.round(opportunityScore * 10) / 10,
+      category,
+      categoryWeight,
+    });
+  }
+
+  // =====================================================
+  // Stream 2: Multi-Outcome Event Bundles
+  // =====================================================
+
+  _buildEventBundle(event, validMarkets) {
+    const category = this._categorizeEvent(event, validMarkets[0] || {});
+    const categoryWeight = this.config.categoryWeights?.[category] ?? 1.0;
+
+    const subMarkets = [];
+    for (const market of validMarkets.slice(0, this.config.multiOutcomeMaxAnalyze || 15)) {
+      const prices = this._parsePrices(market.outcomePrices);
+      if (!prices || prices.length === 0) continue;
+
+      subMarkets.push({
+        marketId: market.id,
+        question: market.question,
+        yesPrice: prices[0],
+        noPrice: prices[1] || (1 - prices[0]),
+        volume24h: Number(market.volume24hr) || 0,
+        liquidity: Number(market.liquidityNum) || 0,
+        washRisk: market.washRisk,
+        oracleRisk: market.oracleRisk,
       });
     }
 
-    // Bonus: higher liquidity = more tradeable
-    const liquidityBonus = Math.log10(Math.max(liquidity, 1)) * 2;
-    opportunityScore += liquidityBonus;
+    if (subMarkets.length < (this.config.multiOutcomeMinMarkets || 3)) return null;
 
-    // Bonus: higher 24h volume = more interesting
-    const volumeBonus = Math.log10(Math.max(volume24h, 1)) * 1.5;
-    opportunityScore += volumeBonus;
+    let bundleScore = subMarkets.length * 5;
 
-    // Build candidate object
+    // Count neglected answers
+    const avgVolume = subMarkets.reduce((s, m) => s + m.volume24h, 0) / subMarkets.length;
+    let neglectedCount = 0;
+    for (const m of subMarkets) {
+      if (m.yesPrice <= 0.10 && m.volume24h < avgVolume * 0.3) {
+        neglectedCount++;
+      }
+    }
+    bundleScore += neglectedCount * 10;
+    bundleScore *= categoryWeight;
+
+    const endDate = validMarkets[0]?.endDate ? new Date(validMarkets[0].endDate) : null;
+    const daysToExpiry = endDate ? Math.max(0, (endDate.getTime() - Date.now()) / 86400000) : 30;
+    bundleScore += Math.min(daysToExpiry / 30, 3) * 5;
+
     return {
-      // Identifiers
-      marketId: market.id,
-      conditionId: market.conditionId,
-      slug: market.slug,
-
-      // Event context
+      candidateType: 'multi_outcome',
       eventId: event.id,
       eventTitle: event.title,
       eventSlug: event.slug,
       category,
       categoryWeight,
-
-      // Market details
-      marketQuestion: market.question,
-      rulesDescription: market.description,
-      outcomes,
-      currentOdds: Object.fromEntries(outcomes.map((o, i) => [o.toLowerCase(), prices[i]])),
-
-      // Market dynamics
-      marketDynamics: {
-        volume24hr: volume24h,
-        volume1wk: Number(market.volume1wk) || 0,
-        totalVolume,
-        liquidity,
-        priceChange24h: velocity?.change24h || null,
-      },
-
-      // Resolution info
-      endDate: market.endDate,
-      resolutionSource: market.resolutionSource,
-
-      // Opportunity analysis
-      signals,
-      opportunityScore: Math.round(opportunityScore * 10) / 10,
-
-      // Timestamp
+      subMarkets,
+      marketCount: subMarkets.length,
+      neglectedCount,
+      totalLiquidity: subMarkets.reduce((s, m) => s + m.liquidity, 0),
+      totalVolume24h: subMarkets.reduce((s, m) => s + m.volume24h, 0),
+      daysToExpiry: Math.round(daysToExpiry),
+      bundleScore: Math.round(bundleScore * 10) / 10,
       scannedAt: new Date().toISOString(),
     };
   }
 
-  /**
-   * Calculate price velocity from history
-   */
-  _calculateVelocity(market) {
-    const history = this.priceHistory.get(market.id);
-    if (!history || history.length < 2) {
-      this._recordPrice(market);
-      return null;
-    }
+  // =====================================================
+  // Helpers
+  // =====================================================
 
-    const now = Date.now();
-    const current = history[history.length - 1];
-
-    // Find price from ~24h ago
-    const target24h = now - 24 * 60 * 60 * 1000;
-    const past24h = history.reduce((closest, entry) => {
-      if (Math.abs(entry.timestamp - target24h) < Math.abs(closest.timestamp - target24h)) {
-        return entry;
-      }
-      return closest;
-    }, history[0]);
-
-    const change24h = current.yesPrice - past24h.yesPrice;
-    this._recordPrice(market);
-
-    return { change24h };
-  }
-
-  /**
-   * Record current price for velocity tracking
-   */
-  _recordPrice(market) {
+  _buildCandidate(market, event, extra) {
     const prices = this._parsePrices(market.outcomePrices);
-    if (!prices || prices.length === 0) return;
+    const outcomes = this._parseOutcomes(market.outcomes);
+    const volume24h = Number(market.volume24hr) || 0;
+    const liquidity = Number(market.liquidityNum) || 0;
 
-    if (!this.priceHistory.has(market.id)) {
-      this.priceHistory.set(market.id, []);
-    }
-
-    const history = this.priceHistory.get(market.id);
-    history.push({
-      timestamp: Date.now(),
-      yesPrice: prices[0],
-      noPrice: prices[1] || (1 - prices[0]),
-    });
-
-    // Keep max 288 entries (~24h at 5min intervals)
-    while (history.length > 288) {
-      history.shift();
-    }
+    return {
+      marketId: market.id,
+      conditionId: market.conditionId,
+      slug: market.slug,
+      eventId: event.id,
+      eventTitle: event.title,
+      eventSlug: event.slug,
+      marketQuestion: market.question,
+      rulesDescription: market.description,
+      outcomes,
+      currentOdds: Object.fromEntries(outcomes.map((o, i) => [o.toLowerCase(), prices?.[i] ?? 0])),
+      marketDynamics: { volume24hr: volume24h, liquidity, totalVolume: Number(market.volumeNum) || 0 },
+      endDate: market.endDate,
+      daysToExpiry: market.daysToExpiry,
+      resolutionSource: market.resolutionSource,
+      washRisk: market.washRisk,
+      oracleRisk: market.oracleRisk,
+      scannedAt: new Date().toISOString(),
+      ...extra,
+    };
   }
 
-  /**
-   * Deduplicate candidates by event — keep only the highest-scoring market per event.
-   * Prevents concentrated risk (e.g., 7 Iran strike dates = same underlying exposure).
-   */
-  _deduplicateByEvent(candidates) {
-    const bestByEvent = new Map();
-    for (const c of candidates) {
-      const key = c.eventId || c.eventTitle;
-      if (!key) { bestByEvent.set(c.marketId, c); continue; }
-      const existing = bestByEvent.get(key);
-      if (!existing || c.opportunityScore > existing.opportunityScore) {
-        bestByEvent.set(key, c);
-      }
-    }
-    return [...bestByEvent.values()];
+  _parsePricesAsOdds(market) {
+    const prices = this._parsePrices(market.outcomePrices);
+    if (!prices) return {};
+    return { yes: prices[0], no: prices[1] || (1 - prices[0]) };
   }
 
-  /**
-   * Categorize event for downstream filtering
-   */
+  _isNumericalPrediction(market) {
+    const q = (market.question || '').toLowerCase();
+    if (/\$[\d,.]+/.test(q) && /\b(above|below|over|under|higher|lower|reach|exceed)\b/.test(q)) return true;
+    if (/\d+(\.\d+)?%/.test(q) && /\b(above|below|rate|cpi|gdp|inflation)\b/.test(q)) return true;
+    if (/\b(btc|bitcoin|eth|ethereum|crypto)\b/.test(q) && /\b(price|above|below)\b/.test(q)) return true;
+    return false;
+  }
+
   _categorizeEvent(event, market) {
-    const text = `${event.title} ${market.question}`.toLowerCase();
+    const text = `${event.title} ${market.question || ''}`.toLowerCase();
     if (/bitcoin|btc|eth|crypto|token|coin|solana|doge/.test(text)) return 'crypto';
     if (/president|election|trump|democrat|republican|senate|congress|governor|nominee|vote|ballot/.test(text)) return 'politics';
     if (/premier league|la liga|nba|nfl|super bowl|champion|soccer|football|tennis|cricket|ufc|boxing|medal|olympic/.test(text)) return 'sports';
@@ -341,34 +527,19 @@ export class MarketScanner {
     if (/fed chair|interest rate|gdp|inflation|economic|tariff|trade war|recession|employment|jobs report|cpi|ppi/.test(text)) return 'economics';
     if (/iran|ukraine|russia|china|war|strike|military|nato|sanction|ceasefire|invasion|missile|north korea/.test(text)) return 'geopolitics';
     if (/ai |openai|google|apple|tesla|stock|company|ipo|merger|acquisition|sec |fda/.test(text)) return 'tech';
+    if (/oscar|grammy|emmy|award|movie|film|album|song|celebrity/.test(text)) return 'entertainment';
     return 'other';
   }
 
-  /**
-   * Keyword scoring — high-uncertainty action words get bonus points
-   * HIGH (+15): sudden, binary-outcome geopolitical/legal actions
-   * MEDIUM (+8): significant government/legal actions
-   * LOW (+3): preliminary actions, less volatile
-   */
   _scoreKeywords(event, market) {
-    const text = `${event.title} ${market.question} ${market.description || ''}`.toLowerCase();
+    const text = `${event.title} ${market.question || ''} ${market.description || ''}`.toLowerCase();
     let bonus = 0;
-
-    // HIGH uncertainty keywords (+15 each, max 2 counted)
     const high = /\b(nominate|ban|invade|strike|sanction|default|impeach|declare war|emergency|classified)\b/g;
-    const highMatches = (text.match(high) || []).length;
-    bonus += Math.min(highMatches, 2) * 15;
-
-    // MEDIUM uncertainty keywords (+8 each, max 2 counted)
+    bonus += Math.min((text.match(high) || []).length, 2) * 15;
     const medium = /\b(approve|reject|pass bill|resign|arrest|indict|summit|negotiate)\b/g;
-    const medMatches = (text.match(medium) || []).length;
-    bonus += Math.min(medMatches, 2) * 8;
-
-    // LOW uncertainty keywords (+3 each, max 3 counted)
+    bonus += Math.min((text.match(medium) || []).length, 2) * 8;
     const low = /\b(announce|propose|investigate|review|delay)\b/g;
-    const lowMatches = (text.match(low) || []).length;
-    bonus += Math.min(lowMatches, 3) * 3;
-
+    bonus += Math.min((text.match(low) || []).length, 3) * 3;
     return bonus;
   }
 
@@ -390,11 +561,8 @@ export class MarketScanner {
     const cutoff = Date.now() - maxAgeMs;
     for (const [marketId, history] of this.priceHistory) {
       const filtered = history.filter(e => e.timestamp > cutoff);
-      if (filtered.length === 0) {
-        this.priceHistory.delete(marketId);
-      } else {
-        this.priceHistory.set(marketId, filtered);
-      }
+      if (filtered.length === 0) this.priceHistory.delete(marketId);
+      else this.priceHistory.set(marketId, filtered);
     }
   }
 }

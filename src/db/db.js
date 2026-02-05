@@ -168,18 +168,38 @@ export class Database {
   // === Opportunities ===
 
   async saveOpportunity(opp) {
+    // UPSERT: Update if market_id exists, otherwise insert
     const { rows } = await this.pool.query(
       `INSERT INTO opportunities (scan_run_id, market_id, event_id, event_title, market_question, category,
         yes_price, no_price, volume_24h, liquidity, total_volume, days_to_expiry,
-        scanner_score, scanner_signals, scanner_reason)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        scanner_score, scanner_signals, scanner_reason, candidate_type, stream_type,
+        oracle_risk_score, wash_risk_score, news_summary, news_severity)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+       ON CONFLICT (market_id) DO UPDATE SET
+         yes_price = EXCLUDED.yes_price,
+         no_price = EXCLUDED.no_price,
+         volume_24h = EXCLUDED.volume_24h,
+         liquidity = EXCLUDED.liquidity,
+         scanner_score = EXCLUDED.scanner_score,
+         scanner_signals = EXCLUDED.scanner_signals,
+         news_summary = COALESCE(EXCLUDED.news_summary, opportunities.news_summary),
+         news_severity = COALESCE(EXCLUDED.news_severity, opportunities.news_severity),
+         updated_at = NOW()
        RETURNING id`,
       [
         opp.scanRunId, opp.marketId, opp.eventId, opp.eventTitle, opp.marketQuestion, opp.category,
         opp.yesPrice, opp.noPrice, opp.volume24h, opp.liquidity, opp.totalVolume, opp.daysToExpiry,
-        opp.scannerScore, JSON.stringify(opp.signals), opp.scannerReason
+        opp.scannerScore, JSON.stringify(opp.signals || []), opp.scannerReason, 
+        opp.candidateType || 'standard', opp.streamType || opp.candidateType || 'standard',
+        opp.oracleRiskScore, opp.washRiskScore, opp.newsSummary, opp.newsSeverity
       ]
     );
+
+    // If pre-analyzed Gemini data was provided, save it immediately
+    if (opp.geminiAnalysis) {
+      await this.updateGeminiAnalysis(rows[0].id, opp.geminiAnalysis);
+    }
+
     return rows[0].id;
   }
 
@@ -205,9 +225,25 @@ export class Database {
   }
 
   async getRecentOpportunities(limit = 50) {
+    // Return unique opportunities, prioritize those with AI analysis
     const { rows } = await this.pool.query(
-      `SELECT * FROM opportunities ORDER BY created_at DESC LIMIT $1`, [limit]
+      `SELECT DISTINCT ON (market_id) * FROM opportunities 
+       ORDER BY market_id, 
+         CASE WHEN gemini_reasoning IS NOT NULL THEN 0 ELSE 1 END,
+         updated_at DESC NULLS LAST,
+         created_at DESC 
+       LIMIT $1`, [limit]
     );
+    
+    // Re-sort by analysis status and recency
+    rows.sort((a, b) => {
+      // Analyzed first
+      if (a.gemini_reasoning && !b.gemini_reasoning) return -1;
+      if (!a.gemini_reasoning && b.gemini_reasoning) return 1;
+      // Then by date
+      return new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at);
+    });
+    
     return rows;
   }
 
@@ -232,16 +268,38 @@ export class Database {
   async openTrade(trade) {
     const { rows } = await this.pool.query(
       `INSERT INTO paper_trades (opportunity_id, market_id, event_title, market_question,
-        side, entry_price, quantity, cost, gemini_edge, gemini_confidence)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        side, entry_price, quantity, cost, gemini_edge, gemini_confidence,
+        stream_type, oracle_risk, wash_risk)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING id`,
       [
-        trade.opportunityId, trade.marketId, trade.eventTitle, trade.marketQuestion,
+        trade.opportunityId || null, trade.marketId, trade.eventTitle, trade.marketQuestion,
         trade.side, trade.entryPrice, trade.quantity, trade.cost,
-        trade.geminiEdge, trade.geminiConfidence
+        trade.geminiEdge, trade.geminiConfidence,
+        trade.streamType || 'standard', trade.oracleRisk, trade.washRisk
       ]
     );
     return rows[0].id;
+  }
+
+  // === NegRisk Snapshots ===
+
+  async saveNegRiskSnapshot(arb) {
+    await this.pool.query(
+      `INSERT INTO negrisk_snapshots (event_id, event_title, outcomes, sum_yes, sum_no, overround, arb_profit)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        arb.eventId, arb.eventTitle, JSON.stringify(arb.outcomes),
+        arb.sumYes, arb.sumNo, arb.overround, arb.arbProfit
+      ]
+    );
+  }
+
+  async getNegRiskSnapshots(limit = 50) {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM negrisk_snapshots ORDER BY snapshot_at DESC LIMIT $1`, [limit]
+    );
+    return rows;
   }
 
   async closeTrade(tradeId, exit) {
@@ -278,10 +336,131 @@ export class Database {
         COUNT(*) FILTER (WHERE status = 'closed' AND pnl <= 0) as losing_trades,
         COALESCE(SUM(pnl) FILTER (WHERE status = 'closed'), 0) as total_pnl,
         COALESCE(AVG(roi) FILTER (WHERE status = 'closed'), 0) as avg_roi,
-        COALESCE(SUM(cost) FILTER (WHERE status = 'open'), 0) as open_exposure
+        COALESCE(SUM(cost) FILTER (WHERE status = 'open'), 0) as open_exposure,
+        COALESCE(SUM(unrealized_pnl) FILTER (WHERE status = 'open'), 0) as unrealized_pnl
       FROM paper_trades
     `);
     return rows[0];
+  }
+
+  // === Risk Control Queries ===
+
+  /**
+   * Get total exposure of all open positions
+   */
+  async getTotalOpenExposure() {
+    const { rows } = await this.pool.query(
+      `SELECT COALESCE(SUM(cost), 0) as total FROM paper_trades WHERE status = 'open'`
+    );
+    return Number(rows[0].total);
+  }
+
+  /**
+   * Get exposure by strategy/stream type
+   */
+  async getStrategyExposure(streamType) {
+    const { rows } = await this.pool.query(
+      `SELECT COALESCE(SUM(cost), 0) as total FROM paper_trades WHERE status = 'open' AND stream_type = $1`,
+      [streamType]
+    );
+    return Number(rows[0].total);
+  }
+
+  /**
+   * Get count of open positions
+   */
+  async getOpenPositionCount() {
+    const { rows } = await this.pool.query(
+      `SELECT COUNT(*) as count FROM paper_trades WHERE status = 'open'`
+    );
+    return Number(rows[0].count);
+  }
+
+  /**
+   * Get count of open positions by stream type
+   */
+  async getStreamPositionCount(streamType) {
+    const { rows } = await this.pool.query(
+      `SELECT COUNT(*) as count FROM paper_trades WHERE status = 'open' AND stream_type = $1`,
+      [streamType]
+    );
+    return Number(rows[0].count);
+  }
+
+  /**
+   * Check if we have an open position on this market
+   */
+  async hasOpenPosition(marketId) {
+    const { rows } = await this.pool.query(
+      `SELECT COUNT(*) as count FROM paper_trades WHERE status = 'open' AND market_id = $1`,
+      [marketId]
+    );
+    return Number(rows[0].count) > 0;
+  }
+
+  /**
+   * Get recent closed trades for cooldown check
+   */
+  async getRecentClosedTrades(marketId, hoursAgo = 4) {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM paper_trades 
+       WHERE market_id = $1 AND status = 'closed' 
+       AND closed_at > NOW() - INTERVAL '${hoursAgo} hours'
+       ORDER BY closed_at DESC LIMIT 1`,
+      [marketId]
+    );
+    return rows[0] || null;
+  }
+
+  /**
+   * Get recent consecutive losses for tilt detection
+   */
+  async getRecentLossStreak() {
+    const { rows } = await this.pool.query(
+      `SELECT pnl FROM paper_trades 
+       WHERE status = 'closed' 
+       ORDER BY closed_at DESC LIMIT 5`
+    );
+    let streak = 0;
+    for (const row of rows) {
+      if (Number(row.pnl) < 0) streak++;
+      else break;
+    }
+    return streak;
+  }
+
+  /**
+   * Get last trade time for tilt cooldown
+   */
+  async getLastTradeTime() {
+    const { rows } = await this.pool.query(
+      `SELECT closed_at FROM paper_trades 
+       WHERE status = 'closed' 
+       ORDER BY closed_at DESC LIMIT 1`
+    );
+    return rows[0]?.closed_at || null;
+  }
+
+  /**
+   * Update trade with current price and unrealized P&L
+   */
+  async updateTradePrice(tradeId, currentPrice, unrealizedPnl) {
+    await this.pool.query(
+      `UPDATE paper_trades 
+       SET current_price = $1, unrealized_pnl = $2, price_updated_at = NOW()
+       WHERE id = $3`,
+      [currentPrice, unrealizedPnl, tradeId]
+    );
+  }
+
+  /**
+   * Get total unrealized P&L
+   */
+  async getTotalUnrealizedPnl() {
+    const { rows } = await this.pool.query(
+      `SELECT COALESCE(SUM(unrealized_pnl), 0) as total FROM paper_trades WHERE status = 'open'`
+    );
+    return Number(rows[0].total);
   }
 
   async getRecentScans(limit = 20) {

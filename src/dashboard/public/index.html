@@ -1,238 +1,961 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Poly Asymmetric — Dashboard</title>
-<style>
-  :root {
-    --bg: #0d1117; --surface: #161b22; --border: #30363d;
-    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
-    --green: #3fb950; --red: #f85149; --yellow: #d29922; --purple: #bc8cff;
-  }
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); }
-  .container { max-width: 1400px; margin: 0 auto; padding: 16px; }
-  header { padding: 20px 0; border-bottom: 1px solid var(--border); margin-bottom: 24px; display: flex; justify-content: space-between; align-items: center; }
-  header h1 { font-size: 24px; font-weight: 600; }
-  header h1 span { color: var(--accent); }
-  .refresh-info { color: var(--muted); font-size: 13px; }
-  nav { display: flex; gap: 4px; margin-bottom: 24px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
-  nav button { background: none; border: none; color: var(--muted); padding: 8px 16px; font-size: 14px; cursor: pointer; border-radius: 6px 6px 0 0; transition: all 0.2s; }
-  nav button:hover { color: var(--text); background: var(--surface); }
-  nav button.active { color: var(--accent); border-bottom: 2px solid var(--accent); }
-  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; }
-  .stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
-  .stat-card .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
-  .stat-card .value { font-size: 28px; font-weight: 600; }
-  .stat-card .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
-  .positive { color: var(--green); }
-  .negative { color: var(--red); }
-  .table-wrapper { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; margin-bottom: 24px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { background: rgba(255,255,255,0.03); text-align: left; padding: 10px 12px; color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-  td { padding: 10px 12px; border-bottom: 1px solid var(--border); }
-  tr:last-child td { border-bottom: none; }
-  tr:hover { background: rgba(255,255,255,0.02); }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 500; }
-  .badge-green { background: rgba(63,185,80,0.15); color: var(--green); }
-  .badge-red { background: rgba(248,81,73,0.15); color: var(--red); }
-  .badge-yellow { background: rgba(210,153,34,0.15); color: var(--yellow); }
-  .badge-blue { background: rgba(88,166,255,0.15); color: var(--accent); }
-  .badge-purple { background: rgba(188,140,255,0.15); color: var(--purple); }
-  .page { display: none; }
-  .page.active { display: block; }
-  .section-title { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
-  .score-bar { width: 60px; height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-left: 6px; }
-  .score-bar-fill { height: 100%; border-radius: 3px; }
-  .empty { text-align: center; padding: 40px; color: var(--muted); font-style: italic; }
-  .reasoning { max-width: 300px; font-size: 11px; color: var(--muted); line-height: 1.4; }
-</style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Poly Asymmetric v3 Dashboard</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #0d1117;
+      color: #c9d1d9;
+      padding: 20px;
+      min-height: 100vh;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+      padding-bottom: 15px;
+      border-bottom: 1px solid #30363d;
+    }
+    .header h1 { color: #58a6ff; font-size: 1.5rem; }
+    .header .status { display: flex; gap: 15px; align-items: center; }
+    .status-badge {
+      padding: 4px 12px;
+      border-radius: 12px;
+      font-size: 0.8rem;
+      font-weight: 500;
+    }
+    .status-live { background: #238636; color: white; }
+    .status-paper { background: #d29922; color: black; }
+    
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 15px;
+      margin-bottom: 25px;
+    }
+    .metric-card {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 15px;
+    }
+    .metric-label { color: #8b949e; font-size: 0.75rem; text-transform: uppercase; margin-bottom: 5px; }
+    .metric-value { font-size: 1.4rem; font-weight: 600; }
+    .metric-value.positive { color: #3fb950; }
+    .metric-value.negative { color: #f85149; }
+    .metric-sub { font-size: 0.8rem; color: #8b949e; margin-top: 3px; }
+
+    .tabs {
+      display: flex;
+      gap: 5px;
+      margin-bottom: 15px;
+      border-bottom: 1px solid #30363d;
+      padding-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .tab {
+      padding: 8px 16px;
+      background: transparent;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      color: #8b949e;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .tab:hover { background: #21262d; }
+    .tab.active { background: #238636; color: white; border-color: #238636; }
+    
+    .panel { display: none; }
+    .panel.active { display: block; }
+    
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+    }
+    th, td {
+      padding: 10px 8px;
+      text-align: left;
+      border-bottom: 1px solid #21262d;
+    }
+    th { color: #8b949e; font-weight: 500; text-transform: uppercase; font-size: 0.7rem; }
+    tr:hover { background: #161b22; }
+    tr.clickable { cursor: pointer; }
+    
+    .stream-badge {
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 0.7rem;
+      font-weight: 500;
+      display: inline-block;
+    }
+    .stream-negrisk_arb, .stream-negrisk { background: #8957e5; color: white; }
+    .stream-black_swan { background: #f85149; color: white; }
+    .stream-multi_outcome { background: #58a6ff; color: white; }
+    .stream-short_low { background: #d29922; color: black; }
+    .stream-breakout { background: #3fb950; color: black; }
+    .stream-standard { background: #6e7681; color: white; }
+
+    .side-buy_yes { color: #3fb950; }
+    .side-buy_no { color: #f85149; }
+    .side-sell_yes, .side-sell_no { color: #d29922; }
+    
+    .pnl-positive { color: #3fb950; font-weight: 600; }
+    .pnl-negative { color: #f85149; font-weight: 600; }
+    
+    .refresh-info {
+      text-align: center;
+      color: #6e7681;
+      font-size: 0.75rem;
+      margin-top: 20px;
+    }
+    
+    .risk-low { color: #3fb950; }
+    .risk-medium { color: #d29922; }
+    .risk-high { color: #f85149; }
+    
+    .truncate {
+      max-width: 200px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Modal styles */
+    .modal {
+      display: none;
+      position: fixed;
+      z-index: 1000;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100%;
+      background-color: rgba(0,0,0,0.8);
+      overflow-y: auto;
+    }
+    .modal.show { display: flex; justify-content: center; align-items: flex-start; padding: 40px 20px; }
+    .modal-content {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 12px;
+      max-width: 800px;
+      width: 100%;
+      padding: 25px;
+      position: relative;
+    }
+    .modal-close {
+      position: absolute;
+      right: 15px;
+      top: 15px;
+      font-size: 1.5rem;
+      color: #8b949e;
+      cursor: pointer;
+      background: none;
+      border: none;
+    }
+    .modal-close:hover { color: #f85149; }
+    .modal-title {
+      color: #58a6ff;
+      font-size: 1.1rem;
+      margin-bottom: 20px;
+      padding-right: 30px;
+    }
+    .detail-section {
+      background: #0d1117;
+      border-radius: 8px;
+      padding: 15px;
+      margin-bottom: 15px;
+    }
+    .detail-section h4 {
+      color: #8b949e;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .detail-section h4 .model-icon {
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.7rem;
+    }
+    .model-gemini { background: #4285f4; }
+    .model-claude { background: #cc785c; }
+    .model-kimi { background: #10b981; }
+    .detail-text {
+      color: #c9d1d9;
+      font-size: 0.85rem;
+      line-height: 1.6;
+      white-space: pre-wrap;
+    }
+    .detail-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    .detail-item {
+      background: #161b22;
+      padding: 10px;
+      border-radius: 6px;
+    }
+    .detail-item .label { color: #8b949e; font-size: 0.7rem; margin-bottom: 4px; }
+    .detail-item .value { color: #c9d1d9; font-size: 1rem; font-weight: 500; }
+
+    /* AI Decision Card */
+    .ai-card {
+      background: #0d1117;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .ai-card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .ai-model-name {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.85rem;
+      font-weight: 500;
+    }
+    .ai-prob {
+      font-size: 1rem;
+      font-weight: 600;
+    }
+    .ai-reasoning {
+      color: #8b949e;
+      font-size: 0.8rem;
+      line-height: 1.5;
+    }
+
+    /* Summary cards */
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 15px;
+      margin-bottom: 20px;
+    }
+    .summary-card {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 15px;
+    }
+    .summary-card h3 {
+      color: #58a6ff;
+      font-size: 0.9rem;
+      margin-bottom: 12px;
+    }
+  </style>
 </head>
 <body>
-<div class="container">
-  <header>
-    <h1>⚡ <span>Poly Asymmetric</span></h1>
-    <div class="refresh-info">Auto-refresh: 60s | <span id="last-update">—</span></div>
-  </header>
-
-  <nav>
-    <button class="active" data-page="overview">Overview</button>
-    <button data-page="opportunities">Opportunities</button>
-    <button data-page="trades">Trades</button>
-    <button data-page="scans">Scan History</button>
-  </nav>
-
-  <div id="overview" class="page active">
-    <div class="stats-grid" id="stats-grid"></div>
-    <h3 class="section-title">Top Opportunities (24h)</h3>
-    <div class="table-wrapper" id="top-opps-wrapper"></div>
+  <div class="header">
+    <h1>🎯 Poly Asymmetric v3</h1>
+    <div class="status">
+      <span class="status-badge status-paper" id="mode-badge">PAPER</span>
+      <span id="last-scan">Loading...</span>
+    </div>
   </div>
 
-  <div id="opportunities" class="page">
-    <h3 class="section-title">All Opportunities (Recent)</h3>
-    <div class="table-wrapper" id="all-opps-wrapper"></div>
+  <div class="metrics-grid">
+    <div class="metric-card">
+      <div class="metric-label">资金 / Capital</div>
+      <div class="metric-value" id="capital">$10,000</div>
+      <div class="metric-sub">模拟盘</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">已实现 P&L</div>
+      <div class="metric-value" id="total-pnl">$0.00</div>
+      <div class="metric-sub" id="roi">ROI: 0%</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">浮动 P&L</div>
+      <div class="metric-value" id="unrealized-pnl">$0.00</div>
+      <div class="metric-sub" id="unrealized-roi">未结算</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">持仓敞口</div>
+      <div class="metric-value" id="exposure">$0</div>
+      <div class="metric-sub" id="positions-count">0 笔持仓</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">胜率</div>
+      <div class="metric-value" id="win-rate">--</div>
+      <div class="metric-sub" id="trade-counts">0W / 0L</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">扫描次数</div>
+      <div class="metric-value" id="scan-count">0</div>
+      <div class="metric-sub" id="opportunities">0 机会</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">NegRisk 套利</div>
+      <div class="metric-value" id="negrisk-count">0</div>
+      <div class="metric-sub">无风险套利</div>
+    </div>
   </div>
 
-  <div id="trades" class="page">
-    <h3 class="section-title">Paper Trades</h3>
-    <div class="table-wrapper" id="trades-wrapper"></div>
+  <div class="tabs">
+    <button class="tab active" data-tab="positions">📊 持仓 (<span id="tab-pos-count">0</span>)</button>
+    <button class="tab" data-tab="decisions">🤖 AI决策过程</button>
+    <button class="tab" data-tab="trades">📈 历史交易</button>
+    <button class="tab" data-tab="opportunities">🔍 最新机会</button>
+    <button class="tab" data-tab="scans">📋 扫描日志</button>
   </div>
 
-  <div id="scans" class="page">
-    <h3 class="section-title">Scan History</h3>
-    <div class="table-wrapper" id="scans-wrapper"></div>
+  <div class="panel active" id="panel-positions">
+    <table>
+      <thead>
+        <tr>
+          <th>Stream</th>
+          <th>市场</th>
+          <th>方向</th>
+          <th>入场价</th>
+          <th>当前价</th>
+          <th>成本</th>
+          <th>浮动P&L</th>
+          <th>Edge</th>
+          <th>开仓时间</th>
+          <th>链接</th>
+        </tr>
+      </thead>
+      <tbody id="positions-body"></tbody>
+    </table>
   </div>
-</div>
 
-<script>
-document.querySelectorAll('nav button').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-    btn.classList.add('active');
-    document.getElementById(btn.dataset.page).classList.add('active');
-  });
-});
+  <div class="panel" id="panel-decisions">
+    <div class="summary-grid">
+      <div class="summary-card">
+        <h3>🤖 模型配置</h3>
+        <div class="detail-grid">
+          <div class="detail-item">
+            <div class="label">Gemini 2.0 Flash</div>
+            <div class="value">权重 40%</div>
+          </div>
+          <div class="detail-item">
+            <div class="label">Kimi K2 Thinking</div>
+            <div class="value">权重 35%</div>
+          </div>
+          <div class="detail-item">
+            <div class="label">Claude Sonnet</div>
+            <div class="value">权重 25%</div>
+          </div>
+        </div>
+      </div>
+      <div class="summary-card">
+        <h3>⚙️ 决策阈值</h3>
+        <div class="detail-grid">
+          <div class="detail-item">
+            <div class="label">最小 Edge</div>
+            <div class="value">≥12%</div>
+          </div>
+          <div class="detail-item">
+            <div class="label">最小置信度</div>
+            <div class="value">≥50%</div>
+          </div>
+          <div class="detail-item">
+            <div class="label">概率压缩</div>
+            <div class="value">[5%, 95%]</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <h3 style="color:#8b949e;font-size:0.9rem;margin-bottom:15px;">最近分析的机会（点击查看详情）</h3>
+    <div id="decisions-list"></div>
+  </div>
 
-const fmt = (n,d=2) => n!=null ? Number(n).toFixed(d) : '—';
-const fmtPct = n => n!=null ? (Number(n)*100).toFixed(1)+'%' : '—';
-const fmtMoney = n => n!=null ? '$'+Number(n).toFixed(2) : '—';
-const fmtCents = n => n!=null ? (Number(n)*100).toFixed(2)+'¢' : '—';
-function timeAgo(d) {
-  if (!d) return '—';
-  const s = Math.floor((Date.now()-new Date(d).getTime())/1000);
-  if(s<60) return s+'s ago'; if(s<3600) return Math.floor(s/60)+'m ago';
-  if(s<86400) return Math.floor(s/3600)+'h ago'; return Math.floor(s/86400)+'d ago';
-}
-function catBadge(c) {
-  const m = {geopolitics:'red',economics:'yellow',politics:'purple',tech:'blue',crypto:'green',sports:'blue',social:'yellow'};
-  return `<span class="badge badge-${m[c]||'blue'}">${c||'other'}</span>`;
-}
-function scoreBadge(s) {
-  const p = Math.min((s||0)/100,1);
-  const c = p>0.6?'var(--green)':p>0.3?'var(--yellow)':'var(--muted)';
-  return `${fmt(s,1)} <span class="score-bar"><span class="score-bar-fill" style="width:${p*100}%;background:${c}"></span></span>`;
-}
+  <div class="panel" id="panel-trades">
+    <table>
+      <thead>
+        <tr>
+          <th>Stream</th>
+          <th>市场</th>
+          <th>方向</th>
+          <th>入场</th>
+          <th>退出</th>
+          <th>成本</th>
+          <th>P&L</th>
+          <th>ROI</th>
+          <th>原因</th>
+          <th>时间</th>
+        </tr>
+      </thead>
+      <tbody id="trades-body"></tbody>
+    </table>
+  </div>
 
-async function loadStats() {
-  try {
-    const d = await fetch('/api/stats').then(r=>r.json());
-    const t = d.trades || d; // Handle both nested and flat formats
-    const pnlClass = Number(t.total_pnl||d.totalPnl||0)>=0 ? 'positive' : 'negative';
-    const openTrades = t.open_trades ?? d.openTrades ?? 0;
-    const closedTrades = t.closed_trades ?? d.closedTrades ?? 0;
-    const winTrades = t.winning_trades ?? d.wins ?? 0;
-    const lossTrades = t.losing_trades ?? d.losses ?? 0;
-    const totalPnl = t.total_pnl ?? d.totalPnl ?? 0;
-    const avgRoi = t.avg_roi ?? d.avgReturn ?? 0;
-    const exposure = t.open_exposure ?? d.totalExposure ?? 0;
-    const wr = Number(closedTrades)>0 ? (Number(winTrades)/Number(closedTrades)) : 0;
-    document.getElementById('stats-grid').innerHTML = `
-      <div class="stat-card"><div class="label">Total Scans</div><div class="value">${d.totalScans||0}</div><div class="sub">Last: ${timeAgo(d.lastScan)}</div></div>
-      <div class="stat-card"><div class="label">Opportunities</div><div class="value">${d.totalOpportunities||0}</div><div class="sub">${d.analyzedOpportunities||0} analyzed by Gemini</div></div>
-      <div class="stat-card"><div class="label">Open Trades</div><div class="value">${openTrades}</div><div class="sub">${fmtMoney(exposure)} exposed</div></div>
-      <div class="stat-card"><div class="label">Total P&L</div><div class="value ${pnlClass}">${fmtMoney(totalPnl)}</div><div class="sub">${closedTrades} closed</div></div>
-      <div class="stat-card"><div class="label">Win Rate</div><div class="value">${fmtPct(wr)}</div><div class="sub">${winTrades}W / ${lossTrades}L</div></div>
-      <div class="stat-card"><div class="label">Avg ROI</div><div class="value ${Number(avgRoi)>=0?'positive':'negative'}">${fmtPct(avgRoi)}</div><div class="sub">Per closed trade</div></div>
-    `;
-  } catch(e) { console.error(e); }
-}
+  <div class="panel" id="panel-opportunities">
+    <table>
+      <thead>
+        <tr>
+          <th>类型</th>
+          <th>事件</th>
+          <th>问题</th>
+          <th>YES价</th>
+          <th>AI概率</th>
+          <th>Edge</th>
+          <th>建议</th>
+          <th>风险</th>
+          <th>链接</th>
+        </tr>
+      </thead>
+      <tbody id="opportunities-body"></tbody>
+    </table>
+  </div>
 
-async function loadTopOpps() {
-  try {
-    const data = await fetch('/api/opportunities?sort=score&limit=15').then(r=>r.json());
-    const w = document.getElementById('top-opps-wrapper');
-    if(!data.length) { w.innerHTML='<div class="empty">No opportunities yet. Waiting for scanner...</div>'; return; }
-    w.innerHTML = `<table><thead><tr><th>Score</th><th>Cat</th><th>Market</th><th>YES</th><th>Gemini</th><th>Edge</th><th>Action</th><th>Reasoning</th></tr></thead><tbody>${
-      data.map(o => `<tr>
-        <td>${scoreBadge(o.scanner_score)}</td>
-        <td>${catBadge(o.category)}</td>
-        <td title="${o.market_question||''}">${(o.market_question||'').substring(0,70)}</td>
-        <td>${fmtCents(o.yes_price)}</td>
-        <td>${o.gemini_probability!=null ? fmtPct(o.gemini_probability) : '—'}</td>
-        <td class="${Math.abs(o.gemini_edge)>0.1?'positive':''}">${o.gemini_edge!=null ? fmtPct(Math.abs(o.gemini_edge)) : '—'}</td>
-        <td>${o.gemini_recommendation ? `<span class="badge badge-${o.gemini_recommendation==='pass'?'yellow':'green'}">${o.gemini_recommendation}</span>` : '<span class="badge badge-yellow">pending</span>'}</td>
-        <td class="reasoning">${o.gemini_reasoning || '—'}</td>
-      </tr>`).join('')
-    }</tbody></table>`;
-  } catch(e) { console.error(e); }
-}
+  <div class="panel" id="panel-scans">
+    <table>
+      <thead>
+        <tr>
+          <th>时间</th>
+          <th>状态</th>
+          <th>事件数</th>
+          <th>市场数</th>
+          <th>候选数</th>
+          <th>耗时</th>
+        </tr>
+      </thead>
+      <tbody id="scans-body"></tbody>
+    </table>
+  </div>
 
-async function loadOpps() {
-  try {
-    const data = await fetch('/api/opportunities?limit=100').then(r=>r.json());
-    const w = document.getElementById('all-opps-wrapper');
-    if(!data.length) { w.innerHTML='<div class="empty">No opportunities yet.</div>'; return; }
-    w.innerHTML = `<table><thead><tr><th>Score</th><th>Cat</th><th>Event</th><th>Market</th><th>YES</th><th>Vol 24h</th><th>Liq</th><th>Gemini</th><th>Edge</th><th>Action</th><th>Time</th></tr></thead><tbody>${
-      data.map(o => `<tr>
-        <td>${scoreBadge(o.scanner_score)}</td>
-        <td>${catBadge(o.category)}</td>
-        <td title="${o.event_title||''}">${(o.event_title||'').substring(0,40)}</td>
-        <td title="${o.market_question||''}">${(o.market_question||'').substring(0,50)}</td>
-        <td>${fmtCents(o.yes_price)}</td>
-        <td>$${Number(o.volume_24h||0).toLocaleString()}</td>
-        <td>$${Number(o.liquidity||0).toLocaleString()}</td>
-        <td>${o.gemini_probability!=null ? fmtPct(o.gemini_probability) : '—'}</td>
-        <td class="${Math.abs(o.gemini_edge||0)>0.1?'positive':''}">${o.gemini_edge!=null ? fmtPct(Math.abs(o.gemini_edge)) : '—'}</td>
-        <td>${o.gemini_recommendation ? `<span class="badge badge-${o.gemini_recommendation==='pass'?'yellow':'green'}">${o.gemini_recommendation}</span>` : '—'}</td>
-        <td>${timeAgo(o.created_at)}</td>
-      </tr>`).join('')
-    }</tbody></table>`;
-  } catch(e) { console.error(e); }
-}
+  <!-- Detail Modal -->
+  <div class="modal" id="detail-modal">
+    <div class="modal-content">
+      <button class="modal-close" onclick="closeModal()">&times;</button>
+      <h2 class="modal-title" id="modal-title">机会详情</h2>
+      <div id="modal-body"></div>
+    </div>
+  </div>
 
-async function loadTrades() {
-  try {
-    const data = await fetch('/api/trades').then(r=>r.json());
-    const w = document.getElementById('trades-wrapper');
-    if(!data.length) { w.innerHTML='<div class="empty">No trades yet. Waiting for high-edge opportunities...</div>'; return; }
-    w.innerHTML = `<table><thead><tr><th>#</th><th>Side</th><th>Market</th><th>Entry</th><th>Exit</th><th>Cost</th><th>P&L</th><th>ROI</th><th>Edge</th><th>Reason</th><th>Status</th></tr></thead><tbody>${
-      data.map(t => {
-        const pc = Number(t.pnl)>0?'positive':Number(t.pnl)<0?'negative':'';
-        return `<tr>
-          <td>${t.id}</td>
-          <td><span class="badge badge-${t.side==='buy_yes'?'green':'red'}">${t.side}</span></td>
-          <td title="${t.market_question||''}">${(t.market_question||'').substring(0,50)}</td>
-          <td>${fmtCents(t.entry_price)}</td>
-          <td>${t.exit_price?fmtCents(t.exit_price):'—'}</td>
-          <td>${fmtMoney(t.cost)}</td>
-          <td class="${pc}">${t.pnl!=null?fmtMoney(t.pnl):'—'}</td>
-          <td class="${pc}">${t.roi!=null?fmtPct(t.roi):'—'}</td>
-          <td>${fmtPct(Math.abs(t.gemini_edge||0))}</td>
-          <td>${t.exit_reason||'—'}</td>
-          <td><span class="badge badge-${t.status==='open'?'green':'yellow'}">${t.status}</span></td>
-        </tr>`;
-      }).join('')
-    }</tbody></table>`;
-  } catch(e) { console.error(e); }
-}
+  <div class="refresh-info">
+    自动刷新: 30 秒 | <span id="next-refresh">30</span>s 后更新
+  </div>
 
-async function loadScans() {
-  try {
-    const data = await fetch('/api/scans').then(r=>r.json());
-    const w = document.getElementById('scans-wrapper');
-    if(!data.length) { w.innerHTML='<div class="empty">No scan runs yet.</div>'; return; }
-    w.innerHTML = `<table><thead><tr><th>#</th><th>Started</th><th>Events</th><th>Markets</th><th>Candidates</th><th>Duration</th><th>Status</th></tr></thead><tbody>${
-      data.map(s => `<tr>
-        <td>${s.id}</td>
-        <td>${timeAgo(s.started_at)}</td>
-        <td>${s.events_scanned||'—'}</td>
-        <td>${s.markets_scanned||'—'}</td>
-        <td>${s.candidates_found||'—'}</td>
-        <td>${s.duration_ms?(s.duration_ms/1000).toFixed(1)+'s':'—'}</td>
-        <td><span class="badge badge-${s.status==='completed'?'green':s.status==='failed'?'red':'yellow'}">${s.status}</span></td>
-      </tr>`).join('')
-    }</tbody></table>`;
-  } catch(e) { console.error(e); }
-}
+  <script>
+    let countdown = 30;
+    let allOpportunities = [];
+    let allTrades = [];
 
-async function refresh() {
-  await Promise.all([loadStats(), loadTopOpps(), loadOpps(), loadTrades(), loadScans()]);
-  document.getElementById('last-update').textContent = new Date().toLocaleTimeString();
-}
-refresh();
-setInterval(refresh, 60000);
-</script>
+    function formatTime(dateStr) {
+      if (!dateStr) return '--';
+      const d = new Date(dateStr);
+      return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    }
+
+    function formatPnl(pnl) {
+      const val = Number(pnl) || 0;
+      const cls = val >= 0 ? 'pnl-positive' : 'pnl-negative';
+      return `<span class="${cls}">$${val.toFixed(2)}</span>`;
+    }
+
+    function formatRisk(risk) {
+      const val = Number(risk) || 0;
+      let cls = 'risk-low';
+      if (val >= 0.5) cls = 'risk-high';
+      else if (val >= 0.3) cls = 'risk-medium';
+      return `<span class="${cls}">${(val * 100).toFixed(0)}%</span>`;
+    }
+
+    function getStreamBadge(stream) {
+      const s = (stream || 'standard').toLowerCase();
+      const labels = {
+        negrisk_arb: '🎰 NegRisk',
+        negrisk: '🎰 NegRisk',
+        black_swan: '🦢 黑天鹅',
+        multi_outcome: '🎯 多结果',
+        short_low: '💰 做空',
+        breakout: '🔥 断裂',
+        standard: '标准',
+      };
+      return `<span class="stream-badge stream-${s}">${labels[s] || stream}</span>`;
+    }
+
+    function getSideLabel(side) {
+      const labels = {
+        buy_yes: '买YES',
+        buy_no: '买NO',
+        sell_yes: '卖YES',
+        sell_no: '卖NO',
+        sell_overround: '套利卖出'
+      };
+      return labels[side] || side;
+    }
+
+    function getPolymarketUrl(item) {
+      // Try to build Polymarket URL - use slug if available, otherwise search
+      if (item.slug) {
+        return `https://polymarket.com/event/${item.slug}`;
+      }
+      // Fallback: search on Polymarket
+      const query = encodeURIComponent(item.event_title || item.market_question || '');
+      return `https://polymarket.com/markets?_q=${query}`;
+    }
+
+    function openPolymarket(item, e) {
+      if (e) e.stopPropagation();
+      window.open(getPolymarketUrl(item), '_blank');
+    }
+
+    function showModal(item) {
+      const modal = document.getElementById('detail-modal');
+      document.getElementById('modal-title').textContent = item.market_question || item.event_title;
+      
+      // Detect if this is a trade (has entry_price, cost) or opportunity
+      const isTrade = item.entry_price !== undefined && item.cost !== undefined;
+      
+      const body = document.getElementById('modal-body');
+      
+      if (isTrade) {
+        // Trade detail view
+        const entryPrice = Number(item.entry_price) || 0;
+        const exitPrice = item.exit_price ? Number(item.exit_price) : null;
+        const pnl = item.pnl ? Number(item.pnl) : null;
+        const roi = item.roi ? Number(item.roi) : null;
+        
+        body.innerHTML = `
+          <div style="margin-bottom:15px;">
+            <a href="${getPolymarketUrl(item)}" target="_blank" 
+               style="display:inline-flex;align-items:center;gap:6px;padding:8px 16px;background:#8957e5;color:white;text-decoration:none;border-radius:6px;font-size:0.85rem;font-weight:500;">
+              🔗 在 Polymarket 查看
+            </a>
+          </div>
+          
+          <div class="detail-section">
+            <h4>📊 交易信息</h4>
+            <div class="detail-grid">
+              <div class="detail-item">
+                <div class="label">事件</div>
+                <div class="value">${item.event_title || '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">策略类型</div>
+                <div class="value">${getStreamBadge(item.stream_type)}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">方向</div>
+                <div class="value" style="color:${item.side === 'buy_yes' ? '#3fb950' : '#f85149'}">${getSideLabel(item.side)}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">状态</div>
+                <div class="value">${item.status === 'open' ? '🟢 持仓中' : '⚪ 已平仓'}</div>
+              </div>
+            </div>
+          </div>
+          
+          <div class="detail-section">
+            <h4>💰 仓位详情</h4>
+            <div class="detail-grid">
+              <div class="detail-item">
+                <div class="label">入场价格</div>
+                <div class="value">${(entryPrice * 100).toFixed(2)}¢</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">持仓成本</div>
+                <div class="value">$${Number(item.cost).toFixed(2)}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">持仓数量</div>
+                <div class="value">${item.quantity ? Number(item.quantity).toFixed(2) : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">开仓时间</div>
+                <div class="value">${formatTime(item.opened_at)}</div>
+              </div>
+              ${exitPrice !== null ? `
+              <div class="detail-item">
+                <div class="label">退出价格</div>
+                <div class="value">${(exitPrice * 100).toFixed(2)}¢</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">平仓时间</div>
+                <div class="value">${formatTime(item.closed_at)}</div>
+              </div>
+              ` : ''}
+            </div>
+          </div>
+          
+          ${pnl !== null ? `
+          <div class="detail-section">
+            <h4>📈 盈亏</h4>
+            <div class="detail-grid">
+              <div class="detail-item">
+                <div class="label">盈亏金额</div>
+                <div class="value" style="color:${pnl >= 0 ? '#3fb950' : '#f85149'};font-size:1.2rem;">$${pnl.toFixed(2)}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">收益率</div>
+                <div class="value" style="color:${roi >= 0 ? '#3fb950' : '#f85149'}">${roi !== null ? (roi * 100).toFixed(1) + '%' : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">退出原因</div>
+                <div class="value">${item.exit_reason || '--'}</div>
+              </div>
+            </div>
+          </div>
+          ` : ''}
+          
+          <div class="detail-section">
+            <h4>🤖 AI 分析</h4>
+            <div class="detail-grid">
+              <div class="detail-item">
+                <div class="label">Edge</div>
+                <div class="value" style="color:${Number(item.gemini_edge) >= 0.12 ? '#3fb950' : '#f85149'}">${item.gemini_edge ? (Number(item.gemini_edge) * 100).toFixed(1) + '%' : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">置信度</div>
+                <div class="value">${item.gemini_confidence ? (Number(item.gemini_confidence) * 100).toFixed(0) + '%' : '--'}</div>
+              </div>
+            </div>
+          </div>
+          
+          <div class="detail-section">
+            <h4>⚠️ 风险评估</h4>
+            <div class="detail-grid">
+              <div class="detail-item">
+                <div class="label">预言机风险</div>
+                <div class="value">${formatRisk(item.oracle_risk)}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">洗盘风险</div>
+                <div class="value">${formatRisk(item.wash_risk)}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        // Opportunity detail view (original)
+        body.innerHTML = `
+          <div style="margin-bottom:15px;">
+            <a href="${getPolymarketUrl(item)}" target="_blank" 
+               style="display:inline-flex;align-items:center;gap:6px;padding:8px 16px;background:#8957e5;color:white;text-decoration:none;border-radius:6px;font-size:0.85rem;font-weight:500;">
+              🔗 在 Polymarket 查看
+            </a>
+          </div>
+          <div class="detail-section">
+            <h4>📊 基本信息</h4>
+            <div class="detail-grid">
+              <div class="detail-item">
+                <div class="label">事件</div>
+                <div class="value">${item.event_title || '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">类型</div>
+                <div class="value">${getStreamBadge(item.candidate_type || item.stream_type)}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">YES 价格</div>
+                <div class="value">${item.yes_price ? (Number(item.yes_price) * 100).toFixed(1) + '¢' : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">流动性</div>
+                <div class="value">$${item.liquidity ? Number(item.liquidity).toLocaleString() : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">到期天数</div>
+                <div class="value">${item.days_to_expiry || '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">类别</div>
+                <div class="value">${item.category || '--'}</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="detail-section">
+            <h4><span class="model-icon model-gemini">G</span> Gemini 2.0 Flash 分析</h4>
+            <div class="detail-grid" style="margin-bottom:12px;">
+              <div class="detail-item">
+                <div class="label">估计概率</div>
+                <div class="value">${item.gemini_probability ? (Number(item.gemini_probability) * 100).toFixed(1) + '%' : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">置信度</div>
+                <div class="value">${item.gemini_confidence ? (Number(item.gemini_confidence) * 100).toFixed(0) + '%' : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">Edge</div>
+                <div class="value" style="color:${Number(item.gemini_edge) >= 0.12 ? '#3fb950' : '#f85149'}">${item.gemini_edge ? (Number(item.gemini_edge) * 100).toFixed(1) + '%' : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">建议</div>
+                <div class="value">${item.gemini_recommendation || '--'}</div>
+              </div>
+            </div>
+            ${item.gemini_reasoning ? `<div class="detail-text">${item.gemini_reasoning}</div>` : '<div class="detail-text" style="color:#6e7681">暂无分析</div>'}
+          </div>
+
+          ${item.gemini_key_factors ? `
+          <div class="detail-section">
+            <h4>🔑 关键因素</h4>
+            <div class="detail-text">${formatKeyFactors(item.gemini_key_factors)}</div>
+          </div>
+          ` : ''}
+
+          ${item.gemini_catalysts && item.gemini_catalysts.length > 0 ? `
+          <div class="detail-section">
+            <h4>⚡ 催化剂</h4>
+            <div class="detail-text">${formatCatalysts(item.gemini_catalysts)}</div>
+          </div>
+          ` : ''}
+
+          <div class="detail-section">
+            <h4>⚠️ 风险评估</h4>
+            <div class="detail-grid">
+              <div class="detail-item">
+                <div class="label">预言机风险</div>
+                <div class="value">${formatRisk(item.oracle_risk_score)}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">洗盘风险</div>
+                <div class="value">${formatRisk(item.wash_risk_score)}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">波动潜力</div>
+                <div class="value">${item.gemini_volatility ? (Number(item.gemini_volatility) * 100).toFixed(0) + '%' : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">信息差</div>
+                <div class="value">${item.gemini_info_gap || '--'}</div>
+              </div>
+            </div>
+          </div>
+
+          ${item.news_summary ? `
+          <div class="detail-section">
+            <h4>📰 新闻摘要</h4>
+            <div class="detail-text">${item.news_summary}</div>
+          </div>
+          ` : ''}
+        `;
+      }
+      
+      modal.classList.add('show');
+    }
+
+    function formatKeyFactors(factors) {
+      if (!factors) return '--';
+      try {
+        const arr = typeof factors === 'string' ? JSON.parse(factors) : factors;
+        if (Array.isArray(arr)) {
+          return arr.map(f => `• ${f}`).join('\n');
+        }
+        return JSON.stringify(arr);
+      } catch {
+        return factors;
+      }
+    }
+
+    function formatCatalysts(catalysts) {
+      if (!catalysts) return '--';
+      try {
+        const arr = typeof catalysts === 'string' ? JSON.parse(catalysts) : catalysts;
+        if (Array.isArray(arr)) {
+          return arr.map(c => `• ${c}`).join('\n');
+        }
+        return JSON.stringify(arr);
+      } catch {
+        return catalysts;
+      }
+    }
+
+    function closeModal() {
+      document.getElementById('detail-modal').classList.remove('show');
+    }
+
+    // Close modal on outside click
+    document.getElementById('detail-modal').addEventListener('click', (e) => {
+      if (e.target.id === 'detail-modal') closeModal();
+    });
+
+    async function fetchData() {
+      try {
+        const [statsRes, tradesRes, oppsRes, scansRes, negriskRes] = await Promise.all([
+          fetch('api/stats'),
+          fetch('api/trades?limit=200'),
+          fetch('api/opportunities?limit=50'),
+          fetch('api/scans?limit=20'),
+          fetch('api/negrisk?limit=20'),
+        ]);
+
+        const stats = await statsRes.json();
+        allTrades = await tradesRes.json();
+        allOpportunities = await oppsRes.json();
+        const scans = await scansRes.json();
+        const negrisk = await negriskRes.json();
+
+        // Update metrics
+        const totalPnl = Number(stats.trades?.total_pnl) || 0;
+        document.getElementById('total-pnl').textContent = '$' + totalPnl.toFixed(2);
+        document.getElementById('total-pnl').className = 'metric-value ' + (totalPnl >= 0 ? 'positive' : 'negative');
+        document.getElementById('roi').textContent = `ROI: ${((totalPnl / 10000) * 100).toFixed(2)}%`;
+
+        // Exposure (calculate before unrealized P&L)
+        const openTrades = allTrades.filter(t => t.status === 'open');
+        const exposure = openTrades.reduce((sum, t) => sum + Number(t.cost), 0);
+        document.getElementById('exposure').textContent = '$' + exposure.toFixed(0);
+        document.getElementById('positions-count').textContent = `${openTrades.length} 笔持仓`;
+        document.getElementById('tab-pos-count').textContent = openTrades.length;
+
+        // Unrealized P&L (after exposure is calculated)
+        const unrealizedPnl = Number(stats.trades?.unrealized_pnl) || 0;
+        document.getElementById('unrealized-pnl').textContent = '$' + unrealizedPnl.toFixed(2);
+        document.getElementById('unrealized-pnl').className = 'metric-value ' + (unrealizedPnl >= 0 ? 'positive' : 'negative');
+        document.getElementById('unrealized-roi').textContent = exposure > 0 ? `${((unrealizedPnl / exposure) * 100).toFixed(1)}%` : '未结算';
+
+        const wins = Number(stats.trades?.winning_trades) || 0;
+        const losses = Number(stats.trades?.losing_trades) || 0;
+        const total = wins + losses;
+        const winRate = total > 0 ? ((wins / total) * 100).toFixed(1) + '%' : '--';
+        document.getElementById('win-rate').textContent = winRate;
+        document.getElementById('trade-counts').textContent = `${wins}W / ${losses}L`;
+
+        document.getElementById('scan-count').textContent = stats.totalScans || 0;
+        document.getElementById('opportunities').textContent = `${stats.totalOpportunities || 0} 机会`;
+        document.getElementById('last-scan').textContent = stats.lastScan ? `上次: ${formatTime(stats.lastScan)}` : '等待扫描...';
+
+        // NegRisk count
+        const negriskTrades = allTrades.filter(t => (t.stream_type || '').includes('negrisk'));
+        document.getElementById('negrisk-count').textContent = negriskTrades.length;
+
+        // Positions (open trades)
+        const positionsBody = document.getElementById('positions-body');
+        positionsBody.innerHTML = openTrades.map(t => {
+          const entryPrice = Number(t.entry_price) || 0;
+          const currentPrice = t.current_price ? Number(t.current_price) : null;
+          const unrealizedPnl = t.unrealized_pnl ? Number(t.unrealized_pnl) : null;
+          const pnlClass = unrealizedPnl !== null ? (unrealizedPnl >= 0 ? 'pnl-positive' : 'pnl-negative') : '';
+          return `
+          <tr class="clickable" onclick="showTradeDetail(${t.id})">
+            <td>${getStreamBadge(t.stream_type)}</td>
+            <td class="truncate" title="${t.market_question}">${t.market_question || t.event_title || '--'}</td>
+            <td class="side-${t.side}">${getSideLabel(t.side)}</td>
+            <td>${(entryPrice * 100).toFixed(1)}¢</td>
+            <td>${currentPrice !== null ? (currentPrice * 100).toFixed(1) + '¢' : '--'}</td>
+            <td>$${Number(t.cost).toFixed(0)}</td>
+            <td class="${pnlClass}">${unrealizedPnl !== null ? '$' + unrealizedPnl.toFixed(2) : '--'}</td>
+            <td>${t.gemini_edge ? (Number(t.gemini_edge) * 100).toFixed(1) + '%' : '--'}</td>
+            <td>${formatTime(t.opened_at)}</td>
+            <td><a href="${getPolymarketUrl(t)}" target="_blank" onclick="event.stopPropagation()" style="color:#8957e5;text-decoration:none;font-size:1.1rem;" title="在 Polymarket 查看">🔗</a></td>
+          </tr>
+        `}).join('') || '<tr><td colspan="10" style="text-align:center;color:#6e7681;">暂无持仓</td></tr>';
+
+        // AI Decisions - show analyzed opportunities
+        const analyzedOpps = allOpportunities.filter(o => o.gemini_reasoning);
+        const decisionsList = document.getElementById('decisions-list');
+        decisionsList.innerHTML = analyzedOpps.slice(0, 15).map(o => `
+          <div class="ai-card" onclick="showModal(${JSON.stringify(o).replace(/"/g, '&quot;')})">
+            <div class="ai-card-header">
+              <div class="ai-model-name">
+                ${getStreamBadge(o.candidate_type || o.stream_type)}
+                <span style="margin-left:8px">${o.market_question || o.event_title}</span>
+              </div>
+              <div class="ai-prob" style="color:${o.gemini_recommendation === 'buy_yes' || o.gemini_recommendation === 'buy_no' ? '#3fb950' : '#8b949e'}">
+                ${o.gemini_recommendation || 'pass'}
+              </div>
+            </div>
+            <div class="ai-reasoning">${(o.gemini_reasoning || '').substring(0, 200)}${(o.gemini_reasoning || '').length > 200 ? '...' : ''}</div>
+            <div style="margin-top:8px;display:flex;gap:15px;font-size:0.75rem;color:#8b949e;">
+              <span>概率: ${o.gemini_probability ? (Number(o.gemini_probability) * 100).toFixed(1) + '%' : '--'}</span>
+              <span>Edge: ${o.gemini_edge ? (Number(o.gemini_edge) * 100).toFixed(1) + '%' : '--'}</span>
+              <span>置信度: ${o.gemini_confidence ? (Number(o.gemini_confidence) * 100).toFixed(0) + '%' : '--'}</span>
+            </div>
+          </div>
+        `).join('') || '<div style="text-align:center;color:#6e7681;padding:30px;">暂无分析数据</div>';
+
+        // Closed trades
+        const closedTrades = allTrades.filter(t => t.status === 'closed');
+        const tradesBody = document.getElementById('trades-body');
+        tradesBody.innerHTML = closedTrades.slice(0, 30).map(t => `
+          <tr>
+            <td>${getStreamBadge(t.stream_type)}</td>
+            <td class="truncate" title="${t.market_question}">${t.market_question || '--'}</td>
+            <td class="side-${t.side}">${getSideLabel(t.side)}</td>
+            <td>${(Number(t.entry_price) * 100).toFixed(1)}¢</td>
+            <td>${t.exit_price ? (Number(t.exit_price) * 100).toFixed(1) + '¢' : '--'}</td>
+            <td>$${Number(t.cost).toFixed(0)}</td>
+            <td>${formatPnl(t.pnl)}</td>
+            <td>${t.roi ? (Number(t.roi) * 100).toFixed(1) + '%' : '--'}</td>
+            <td>${t.exit_reason || '--'}</td>
+            <td>${formatTime(t.closed_at)}</td>
+          </tr>
+        `).join('') || '<tr><td colspan="10" style="text-align:center;color:#6e7681;">暂无历史交易</td></tr>';
+
+        // Opportunities
+        const oppsBody = document.getElementById('opportunities-body');
+        oppsBody.innerHTML = allOpportunities.slice(0, 20).map((o, idx) => `
+          <tr class="clickable" onclick='showModal(${JSON.stringify(o).replace(/'/g, "&#39;")})'>
+            <td>${getStreamBadge(o.candidate_type || o.stream_type)}</td>
+            <td class="truncate" title="${o.event_title}">${o.event_title || '--'}</td>
+            <td class="truncate" title="${o.market_question}">${o.market_question || '--'}</td>
+            <td>${o.yes_price ? (Number(o.yes_price) * 100).toFixed(1) + '¢' : '--'}</td>
+            <td>${o.gemini_probability ? (Number(o.gemini_probability) * 100).toFixed(1) + '%' : '--'}</td>
+            <td style="color:${Number(o.gemini_edge) >= 0.12 ? '#3fb950' : '#8b949e'}">${o.gemini_edge ? (Number(o.gemini_edge) * 100).toFixed(1) + '%' : '--'}</td>
+            <td>${o.gemini_recommendation || '--'}</td>
+            <td>${formatRisk(Math.max(Number(o.oracle_risk_score) || 0, Number(o.wash_risk_score) || 0))}</td>
+            <td><a href="${getPolymarketUrl(o)}" target="_blank" onclick="event.stopPropagation()" style="color:#8957e5;text-decoration:none;font-size:1.1rem;" title="在 Polymarket 查看">🔗</a></td>
+          </tr>
+        `).join('') || '<tr><td colspan="9" style="text-align:center;color:#6e7681;">暂无机会</td></tr>';
+
+        // Scans
+        const scansBody = document.getElementById('scans-body');
+        scansBody.innerHTML = scans.map(s => `
+          <tr>
+            <td>${formatTime(s.started_at)}</td>
+            <td>${s.status === 'completed' ? '✅' : s.status === 'failed' ? '❌' : '⏳'}</td>
+            <td>${s.events_scanned || 0}</td>
+            <td>${s.markets_scanned || 0}</td>
+            <td>${s.candidates_found || 0}</td>
+            <td>${s.duration_ms ? (s.duration_ms / 1000).toFixed(1) + 's' : '--'}</td>
+          </tr>
+        `).join('') || '<tr><td colspan="6" style="text-align:center;color:#6e7681;">暂无扫描记录</td></tr>';
+
+      } catch (err) {
+        console.error('Fetch error:', err);
+      }
+    }
+
+    function showTradeDetail(tradeId) {
+      const trade = allTrades.find(t => t.id === tradeId);
+      if (!trade) return;
+      // Pass trade directly - showModal will detect it's a trade
+      showModal(trade);
+    }
+
+    // Tab switching
+    document.querySelectorAll('.tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+        document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+        tab.classList.add('active');
+        document.getElementById('panel-' + tab.dataset.tab).classList.add('active');
+      });
+    });
+
+    // Initial fetch and auto-refresh
+    fetchData();
+    setInterval(() => {
+      countdown--;
+      document.getElementById('next-refresh').textContent = countdown;
+      if (countdown <= 0) {
+        countdown = 30;
+        fetchData();
+      }
+    }, 1000);
+  </script>
 </body>
 </html>
