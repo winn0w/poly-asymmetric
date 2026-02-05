@@ -677,7 +677,7 @@
           </div>
 
           <div class="detail-section">
-            <h4><span class="model-icon model-gemini">G</span> Gemini 2.0 Flash 分析</h4>
+            <h4><span class="model-icon model-gemini">G</span> Gemini 2.5 Flash 分析</h4>
             <div class="detail-grid" style="margin-bottom:12px;">
               <div class="detail-item">
                 <div class="label">估计概率</div>
@@ -698,6 +698,40 @@
             </div>
             ${item.gemini_reasoning ? `<div class="detail-text">${item.gemini_reasoning}</div>` : '<div class="detail-text" style="color:#6e7681">暂无分析</div>'}
           </div>
+
+          ${item.claude_probability || item.claude_reasoning ? `
+          <div class="detail-section">
+            <h4><span class="model-icon" style="background:#cc785c;">C</span> Claude Sonnet 4 分析</h4>
+            <div class="detail-grid" style="margin-bottom:12px;">
+              <div class="detail-item">
+                <div class="label">估计概率</div>
+                <div class="value">${item.claude_probability ? (Number(item.claude_probability) * 100).toFixed(1) + '%' : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">置信度</div>
+                <div class="value">${item.claude_confidence ? (Number(item.claude_confidence) * 100).toFixed(0) + '%' : '--'}</div>
+              </div>
+            </div>
+            ${item.claude_reasoning ? `<div class="detail-text">${item.claude_reasoning}</div>` : ''}
+          </div>
+          ` : ''}
+
+          ${item.kimi_probability || item.kimi_reasoning ? `
+          <div class="detail-section">
+            <h4><span class="model-icon" style="background:#7c3aed;">K</span> Kimi K2 分析</h4>
+            <div class="detail-grid" style="margin-bottom:12px;">
+              <div class="detail-item">
+                <div class="label">估计概率</div>
+                <div class="value">${item.kimi_probability ? (Number(item.kimi_probability) * 100).toFixed(1) + '%' : '--'}</div>
+              </div>
+              <div class="detail-item">
+                <div class="label">置信度</div>
+                <div class="value">${item.kimi_confidence ? (Number(item.kimi_confidence) * 100).toFixed(0) + '%' : '--'}</div>
+              </div>
+            </div>
+            ${item.kimi_reasoning ? `<div class="detail-text">${item.kimi_reasoning}</div>` : ''}
+          </div>
+          ` : ''}
 
           ${item.gemini_key_factors ? `
           <div class="detail-section">

@@ -224,6 +224,47 @@ export class Database {
     );
   }
 
+  async updateClaudeAnalysis(oppId, analysis) {
+    await this.pool.query(
+      `UPDATE opportunities SET 
+        claude_probability = $1, claude_confidence = $2, claude_reasoning = $3
+       WHERE id = $4`,
+      [
+        analysis.estimatedProbability || analysis.reversal_plausibility,
+        analysis.confidence,
+        analysis.reasoning || analysis.reversal_scenario,
+        oppId,
+      ]
+    );
+  }
+
+  async updateKimiAnalysis(oppId, analysis) {
+    await this.pool.query(
+      `UPDATE opportunities SET 
+        kimi_probability = $1, kimi_confidence = $2, kimi_reasoning = $3
+       WHERE id = $4`,
+      [
+        analysis.estimatedProbability || analysis.reversal_plausibility,
+        analysis.confidence,
+        analysis.reasoning || analysis.reversal_scenario,
+        oppId,
+      ]
+    );
+  }
+
+  async updateEnsembleAnalysis(oppId, result) {
+    // Save all three models' analyses
+    if (result.rawResults?.gemini?.analysis) {
+      await this.updateGeminiAnalysis(oppId, result.rawResults.gemini.analysis);
+    }
+    if (result.rawResults?.claude?.analysis) {
+      await this.updateClaudeAnalysis(oppId, result.rawResults.claude.analysis);
+    }
+    if (result.rawResults?.kimi?.analysis) {
+      await this.updateKimiAnalysis(oppId, result.rawResults.kimi.analysis);
+    }
+  }
+
   async getRecentOpportunities(limit = 50) {
     // Return unique opportunities, prioritize those with AI analysis
     const { rows } = await this.pool.query(

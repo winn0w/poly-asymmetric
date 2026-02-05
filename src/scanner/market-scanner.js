@@ -279,6 +279,9 @@ export class MarketScanner {
     const yesPrice = prices[0];
     const noPrice = prices[1] || (1 - yesPrice);
 
+    // CRITICAL: Skip effectively settled markets (YES >= 99% means already resolved/certain)
+    if (yesPrice >= 0.99) return null;
+
     const minYes = this.config.blackSwanMinYesPrice || 0.85;
     const maxNo = this.config.blackSwanMaxNoPrice || 0.20;
 

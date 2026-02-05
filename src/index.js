@@ -228,6 +228,11 @@ async function main() {
             volatility_potential: r.analysis.volatility_potential,
           } : null,
         });
+        
+        // Save all three models' analyses
+        if (oppId && r.rawResults) {
+          await db.updateEnsembleAnalysis(oppId, r);
+        }
 
         if (r.tradeable) {
           // Risk evaluation
