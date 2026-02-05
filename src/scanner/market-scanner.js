@@ -199,6 +199,13 @@ export class MarketScanner {
   _detectNegRiskArbitrage(event, markets) {
     if (markets.length < 3) return null;
 
+    // CRITICAL: Skip crypto price predictions (user requirement)
+    const title = (event.title || '').toLowerCase();
+    const cryptoPricePattern = /\b(bitcoin|btc|eth|ethereum|sol|solana|crypto|xrp|doge|bnb|ada|avax|matic|ltc|atom)\b.*\b(price|hit|reach)\b/i;
+    if (cryptoPricePattern.test(title) || /what\s+price\s+will/i.test(title)) {
+      return null;
+    }
+
     // Calculate sum of YES prices (should equal ~1.0)
     let sumYes = 0;
     let sumNo = 0;
@@ -515,9 +522,22 @@ export class MarketScanner {
 
   _isNumericalPrediction(market) {
     const q = (market.question || '').toLowerCase();
-    if (/\$[\d,.]+/.test(q) && /\b(above|below|over|under|higher|lower|reach|exceed)\b/.test(q)) return true;
-    if (/\d+(\.\d+)?%/.test(q) && /\b(above|below|rate|cpi|gdp|inflation)\b/.test(q)) return true;
-    if (/\b(btc|bitcoin|eth|ethereum|crypto)\b/.test(q) && /\b(price|above|below)\b/.test(q)) return true;
+    const title = (market.groupItemTitle || '').toLowerCase();
+    const combined = q + ' ' + title;
+    
+    // Skip all numerical price predictions
+    if (/\$[\d,.]+/.test(combined) && /\b(above|below|over|under|higher|lower|reach|exceed)\b/.test(combined)) return true;
+    if (/\d+(\.\d+)?%/.test(combined) && /\b(above|below|rate|cpi|gdp|inflation)\b/.test(combined)) return true;
+    
+    // CRITICAL: Skip ALL crypto price predictions (user requirement)
+    const cryptoKeywords = /\b(btc|bitcoin|eth|ethereum|sol|solana|xrp|ripple|doge|dogecoin|bnb|ada|cardano|avax|matic|polygon|link|chainlink|dot|polkadot|uni|uniswap|ltc|litecoin|atom|cosmos|near|apt|aptos|sui|arb|arbitrum|op|optimism|pepe|shib|meme|crypto|cryptocurrency)\b/;
+    const priceKeywords = /\b(price|hit|reach|above|below|over|under|dip|pump|dump|moon|ath|all.time.high|floor|ceiling|target|level|\$\d)/;
+    
+    if (cryptoKeywords.test(combined) && priceKeywords.test(combined)) return true;
+    
+    // Also skip "What price will X hit" patterns for crypto
+    if (/what\s+price\s+will\s+.*(bitcoin|btc|eth|ethereum|sol|solana|crypto)/i.test(combined)) return true;
+    
     return false;
   }
 
