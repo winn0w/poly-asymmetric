@@ -238,6 +238,14 @@ export class MarketScanner {
     const maxLegs = this.config.negRiskMaxLegs || 20;
     if (outcomes.length > maxLegs) return null; // Too many legs = unreliable
 
+    // CRITICAL: Validate this is actually a NegRisk event (mutually exclusive outcomes)
+    // Real NegRisk: sumYes should be close to 1.0 (typically 1.02-1.15 with overround)
+    // Fake NegRisk: sumYes >> 1.0 (independent YES/NO questions bundled together)
+    if (sumYes > 1.5) {
+      // This is NOT a real NegRisk event - outcomes are not mutually exclusive
+      return null;
+    }
+
     // Calculate overround and arbitrage opportunity
     const overround = sumYes - 1.0;  // Positive = sell all YES profitable
     const underround = 1.0 - sumNo;   // Positive = buy all NO profitable

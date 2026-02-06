@@ -64,13 +64,13 @@ export class KimiAnalyzer {
       return;
     }
     this.enabled = true;
-    console.log('[Kimi] Enabled with model:', this.model || 'kimi-k2-thinking');
+    // kimi-k2-thinking is too slow, use faster model
+    this.model = process.env.KIMI_MODEL || 'moonshot-v1-128k';
+    console.log('[Kimi] Enabled with model:', this.model);
     this.client = new OpenAI({
       apiKey: this.apiKey,
       baseURL: 'https://api.moonshot.cn/v1',  // 正确的域名
     });
-    // kimi-k2-thinking is too slow, use faster model
-    this.model = process.env.KIMI_MODEL || 'moonshot-v1-128k';
   }
 
   isEnabled() {
