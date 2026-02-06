@@ -61,7 +61,8 @@ async function main() {
     const marketPrice = trade.entryPrice;
     
     // Shrink probability toward market to reduce overconfidence
-    const adjustedProb = shrinkProbability(ourProb, marketPrice);
+    // Pass side to avoid penalizing high P(NO) for buy_no trades
+    const adjustedProb = shrinkProbability(ourProb, marketPrice, undefined, trade.side);
     
     // Calculate EV with realistic costs (2% bid-ask spread, not 5% taker fees!)
     const evResult = calculateEV(adjustedProb, marketPrice, 0.02);

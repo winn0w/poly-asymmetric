@@ -45,12 +45,15 @@ const STREAM_LIMITS = {
  * @param {number} alpha - Shrinkage factor (0.45 = more weight on AI, 0.55 on market)
  * @returns {number} Adjusted probability
  */
-export function shrinkProbability(aiProbability, marketPrice, alpha = DEFAULT_LIMITS.shrinkageAlpha) {
+export function shrinkProbability(aiProbability, marketPrice, alpha = DEFAULT_LIMITS.shrinkageAlpha, side = 'buy_yes') {
   const adjusted = alpha * aiProbability + (1 - alpha) * marketPrice;
-  // Additional discount for high probabilities (>70%)
-  if (aiProbability > 0.70) {
-    return adjusted * 0.90; // 10% haircut
+  
+  // Additional discount for high YES probabilities (>70%)
+  // But NOT for buy_no (Short Low) - high P(NO) is expected and reasonable
+  if (side === 'buy_yes' && aiProbability > 0.70) {
+    return adjusted * 0.90; // 10% haircut for overconfident YES bets
   }
+  
   return adjusted;
 }
 
