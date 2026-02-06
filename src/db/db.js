@@ -497,9 +497,9 @@ export class Database {
       )
       SELECT 
         (SELECT COALESCE(SUM(cost), 0) FROM open_trades) as total_exposure,
-        (SELECT COALESCE(SUM(cost), 0) FROM open_trades WHERE strategy_type = $1) as strategy_exposure,
+        (SELECT COALESCE(SUM(cost), 0) FROM open_trades WHERE stream_type = $1) as strategy_exposure,
         (SELECT COUNT(*) FROM open_trades) as position_count,
-        (SELECT COUNT(*) FROM open_trades WHERE strategy_type = $1) as stream_position_count,
+        (SELECT COUNT(*) FROM open_trades WHERE stream_type = $1) as stream_position_count,
         (SELECT COUNT(*) > 0 FROM open_trades WHERE market_id = $2) as has_position,
         (SELECT COUNT(*) > 0 FROM paper_trades 
          WHERE market_id = $2 AND status = 'closed' 
