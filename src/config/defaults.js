@@ -43,7 +43,7 @@ export const CONFIG = {
     negRiskMinOverround: 0.025,             // 2.5% minimum arbitrage profit after fees
     negRiskMinDepth: 500,                   // $500 minimum orderbook depth
     negRiskMinLegLiquidity: 100,            // $100 min liquidity per leg
-    negRiskMaxLegs: 20,                     // Max outcomes in NegRisk arb
+    negRiskMaxLegs: 40,                     // Max outcomes in NegRisk arb (NHL has 32 teams)
 
     // Short Low per-category base rates
     shortLowBaseRates: {
