@@ -81,7 +81,8 @@ async function main() {
       marketPrice,
       trade.confidence || 0.5,
       capital,
-      trade.streamType || 'standard'
+      trade.streamType || 'standard',
+      trade.side || 'buy_yes'
     );
     
     if (sizing.size === 0) {

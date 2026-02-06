@@ -134,12 +134,12 @@ export function kellySize(probability, marketPrice, kellyFraction = DEFAULT_LIMI
  * @param {string} streamType - Stream type for specific limits
  * @returns {Object} { size, tier, kelly, reason }
  */
-export function calculatePositionSize(ourProbability, marketPrice, confidence, capital, streamType = 'standard') {
+export function calculatePositionSize(ourProbability, marketPrice, confidence, capital, streamType = 'standard', side = 'buy_yes') {
   const limits = { ...DEFAULT_LIMITS };
   const streamLimits = STREAM_LIMITS[streamType] || STREAM_LIMITS.standard;
-  
+
   // Apply shrinkage to reduce overconfidence
-  const adjustedProb = shrinkProbability(ourProbability, marketPrice);
+  const adjustedProb = shrinkProbability(ourProbability, marketPrice, DEFAULT_LIMITS.shrinkageAlpha, side);
   
   // Calculate EV
   const { evPct, edge } = calculateEV(adjustedProb, marketPrice);

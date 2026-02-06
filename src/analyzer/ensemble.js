@@ -260,7 +260,7 @@ export class EnsembleAnalyzer {
     // Majority vote: 2/3 models must recommend buy_no (was: all models)
     const buyNoVotes = results.filter(r => r?.analysis?.recommendation === 'buy_no').length;
     const totalVotes = results.filter(r => r?.analysis?.recommendation).length;
-    const majorityBuyNo = totalVotes > 0 && buyNoVotes >= Math.ceil(totalVotes * 0.67);
+    const majorityBuyNo = totalVotes > 0 && buyNoVotes >= Math.ceil(totalVotes * 2 / 3);
     
     console.log(`[Ensemble:BS] Votes: ${buyNoVotes}/${totalVotes} buy_no | Edge: ${(edge*100).toFixed(1)}% | ${majorityBuyNo ? 'PASS' : 'FAIL'}`);
 

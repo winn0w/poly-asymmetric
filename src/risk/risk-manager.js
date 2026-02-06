@@ -62,14 +62,9 @@ export function evaluateRisk(opportunity, config = {}) {
  * Calculate final position size after all risk adjustments
  */
 export function adjustPosition(basePosition, risks, config = {}) {
-  const oracleAdj = getOracleRiskAdjustment({ 
-    title: '', 
-    description: '', 
-    _precomputed: risks.oracleRisk 
-  });
-  const washAdj = getWashRiskAdjustment({ 
-    _precomputed: risks.washRisk 
-  });
+  // Use the FromScore functions with precomputed risk values
+  const oracleAdj = getOracleRiskAdjustmentFromScore(risks.oracleRisk);
+  const washAdj = getWashRiskAdjustmentFromScore(risks.washRisk);
   const slippageAdj = getSlippageAdjustment(risks.slippage);
 
   // Take the minimum of all adjustments (most conservative)
