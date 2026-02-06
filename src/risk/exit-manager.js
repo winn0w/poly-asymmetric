@@ -20,6 +20,17 @@ export const EXIT_CONFIG = {
     default: 0.50
   },
 
+  // === 成本基准止盈 (% of cost basis) - 备选触发条件 ===
+  // 对于便宜合约，maxProfit 很大，所以需要成本基准的止盈
+  takeProfitCostBasis: {
+    negrisk_arb: 0.30,      // 套利：30%
+    black_swan: 0.50,       // 黑天鹅：50%（成本翻半即止盈）
+    multi_outcome: 0.50,    // 多结果：50%
+    short_low: 1.00,        // 做空低价：100%（翻倍）
+    breakout: 0.50,         // 突破：50%
+    default: 0.50
+  },
+
   // === 止损配置 (% of position value) ===
   stopLoss: {
     negrisk_arb: 0.025,     // 套利：2.5%（低风险策略严格止损）
@@ -92,11 +103,20 @@ export function checkExit(trade, currentPrice, ourProbability = null) {
     }
   };
 
-  // 1. 止盈检查
+  // 1a. 止盈检查（基于最大利润比例）
   const takeProfitThreshold = EXIT_CONFIG.takeProfit[strategy] || EXIT_CONFIG.takeProfit.default;
   if (profitCaptured >= takeProfitThreshold) {
     result.shouldExit = true;
     result.reason = `TAKE_PROFIT: ${(profitCaptured * 100).toFixed(1)}% of max profit captured (threshold: ${(takeProfitThreshold * 100).toFixed(0)}%)`;
+    result.urgency = 'medium';
+    return result;
+  }
+
+  // 1b. 止盈检查（基于成本比例）- 对便宜合约更合理
+  const costBasisThreshold = EXIT_CONFIG.takeProfitCostBasis?.[strategy] || EXIT_CONFIG.takeProfitCostBasis?.default || 0.50;
+  if (unrealizedPnlPct >= costBasisThreshold) {
+    result.shouldExit = true;
+    result.reason = `TAKE_PROFIT_COST: ${(unrealizedPnlPct * 100).toFixed(1)}% gain on cost (threshold: ${(costBasisThreshold * 100).toFixed(0)}%)`;
     result.urgency = 'medium';
     return result;
   }
