@@ -28,6 +28,7 @@ const DEFAULT_LIMITS = {
   kellyFraction: 0.25,       // Quarter-Kelly (conservative)
   shrinkageAlpha: 0.45,      // Shrinkage toward market price
   dailyLossLimitPct: 0.05,   // 5% daily loss circuit breaker
+  minPositionSize: 25,       // $25 minimum position (below this, skip)
 };
 
 // Stream-specific limits (all must respect 25% cap)
@@ -39,6 +40,40 @@ const STREAM_LIMITS = {
   breakout:      { maxPositions: 3,  maxExposurePct: 0.10, kellyFraction: 0.20 },
   standard:      { maxPositions: 5,  maxExposurePct: 0.10, kellyFraction: 0.25 },
 };
+
+/**
+ * Calculate effective capital based on NAV and drawdown floors.
+ *
+ * - Uses current NAV as base
+ * - Floor at 80% of high-water mark (prevents over-shrinking during drawdowns)
+ * - Absolute floor at 50% of initial capital (never below $5k on $10k start)
+ *
+ * @param {number} nav - Current net asset value
+ * @param {number} highWaterMark - Peak NAV achieved
+ * @param {number} initialCapital - Starting capital
+ * @returns {Object} { effectiveCapital, nav, floor, reason }
+ */
+export function getEffectiveCapital(nav, highWaterMark, initialCapital) {
+  const hwmFloor = highWaterMark * 0.8;
+  const absoluteFloor = initialCapital * 0.5;
+
+  let effectiveCapital = nav;
+  let floor = 'nav';
+  let reason = `NAV $${nav.toFixed(0)}`;
+
+  if (effectiveCapital < hwmFloor && hwmFloor > absoluteFloor) {
+    effectiveCapital = hwmFloor;
+    floor = 'hwm';
+    reason = `HWM floor $${hwmFloor.toFixed(0)} (80% of $${highWaterMark.toFixed(0)})`;
+  }
+  if (effectiveCapital < absoluteFloor) {
+    effectiveCapital = absoluteFloor;
+    floor = 'absolute';
+    reason = `Absolute floor $${absoluteFloor.toFixed(0)} (50% of $${initialCapital.toFixed(0)})`;
+  }
+
+  return { effectiveCapital, nav, floor, reason };
+}
 
 /**
  * Shrink AI probability toward market price
@@ -180,10 +215,24 @@ export function calculatePositionSize(ourProbability, marketPrice, confidence, c
   const kellySizeValue = kellyBet * capital;
   const capSize = maxPct * capital;
   const finalSize = Math.min(kellySizeValue, capSize);
-  
-  return { 
-    size: finalSize, 
-    tier, 
+
+  // Minimum position size check
+  const minSize = limits.minPositionSize;
+  if (finalSize < minSize) {
+    return {
+      size: 0,
+      tier: 'REJECTED',
+      kelly: kellyBet,
+      reason: `Position too small: $${finalSize.toFixed(0)} < $${minSize} minimum`,
+      adjustedProb,
+      evPct,
+      edge,
+    };
+  }
+
+  return {
+    size: finalSize,
+    tier,
     kelly: kellyBet,
     reason: `${tier}: Kelly $${kellySizeValue.toFixed(0)}, Cap $${capSize.toFixed(0)} → $${finalSize.toFixed(0)}`,
     adjustedProb,
@@ -200,23 +249,25 @@ export function calculatePositionSize(ourProbability, marketPrice, confidence, c
  * @returns {Object} { allowed: boolean, reasons: string[] }
  */
 export async function canOpenTrade(trade, db, config) {
-  const capital = config.executor?.paperCapital || 10000;
-  // Wire executor config values to DEFAULT_LIMITS keys
+  const initialCapital = config.executor?.paperCapital || 10000;
+  const capital = config.executor?.effectiveCapital || initialCapital;
+  const capitalRatio = capital / initialCapital;
+  // Wire executor config values to DEFAULT_LIMITS keys, scaling dollar limits by capital ratio
   const executorOverrides = {};
   if (config.executor?.maxTotalExposure) {
-    executorOverrides.maxExposurePct = config.executor.maxTotalExposure / capital;
+    executorOverrides.maxExposurePct = (config.executor.maxTotalExposure * capitalRatio) / capital;
   }
   if (config.executor?.maxOpenPositions) {
     executorOverrides.maxPositions = config.executor.maxOpenPositions;
   }
   if (config.executor?.maxCategoryExposure) {
-    executorOverrides.maxCategoryExposurePct = config.executor.maxCategoryExposure / capital;
+    executorOverrides.maxCategoryExposurePct = (config.executor.maxCategoryExposure * capitalRatio) / capital;
   }
   if (config.executor?.maxEventPositions) {
     executorOverrides.maxEventPositions = config.executor.maxEventPositions;
   }
   if (config.executor?.maxEventExposure) {
-    executorOverrides.maxEventExposure = config.executor.maxEventExposure;
+    executorOverrides.maxEventExposure = config.executor.maxEventExposure * capitalRatio;
   }
   const limits = { ...DEFAULT_LIMITS, ...executorOverrides };
   const streamLimits = STREAM_LIMITS[trade.streamType] || STREAM_LIMITS.standard;
@@ -350,6 +401,7 @@ export default {
   calculateEV,
   kellySize,
   calculatePositionSize,
+  getEffectiveCapital,
   canOpenTrade,
   getRiskStatus,
   DEFAULT_LIMITS,

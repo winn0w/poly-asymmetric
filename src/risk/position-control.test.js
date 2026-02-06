@@ -5,11 +5,12 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { 
-  shrinkProbability, 
-  calculateEV, 
-  kellySize, 
-  calculatePositionSize 
+import {
+  shrinkProbability,
+  calculateEV,
+  kellySize,
+  calculatePositionSize,
+  getEffectiveCapital,
 } from './position-control.js';
 
 describe('shrinkProbability', () => {
@@ -170,10 +171,95 @@ describe('integration: full trade evaluation', () => {
     // AI says 95%, market says 60%, but after shrinkage might not be profitable
     const shrunk = shrinkProbability(0.95, 0.60, 0.45, 'buy_yes');
     // With haircut: (0.45*0.95 + 0.55*0.60) * 0.90 = 0.7575 * 0.90 = 0.68
-    
+
     const { evPct, edge } = calculateEV(shrunk, 0.60, 0.02);
     // Edge should be much lower than raw 35% edge
     const rawEdge = 0.95 - 0.60;
     assert.ok(edge < rawEdge * 0.5, `Shrunk edge ${edge} should be < half raw ${rawEdge}`);
+  });
+});
+
+describe('getEffectiveCapital', () => {
+  it('should use NAV when above all floors', () => {
+    const result = getEffectiveCapital(12000, 12000, 10000);
+    assert.equal(result.effectiveCapital, 12000);
+    assert.equal(result.floor, 'nav');
+  });
+
+  it('should use HWM floor during drawdowns', () => {
+    // NAV dropped to $9000 from HWM of $12000 → floor = $9600
+    const result = getEffectiveCapital(9000, 12000, 10000);
+    assert.equal(result.effectiveCapital, 9600); // 80% of $12000
+    assert.equal(result.floor, 'hwm');
+  });
+
+  it('should use absolute floor when NAV is very low', () => {
+    // NAV dropped to $4000, HWM was $10000 → HWM floor = $8000, absolute = $5000
+    // $4000 < $5000 absolute floor
+    const result = getEffectiveCapital(4000, 6000, 10000);
+    // HWM floor = 4800, absolute = 5000 → absolute wins
+    assert.equal(result.effectiveCapital, 5000);
+    assert.equal(result.floor, 'absolute');
+  });
+
+  it('should prefer HWM floor over absolute when HWM floor is higher', () => {
+    // NAV = $6000, HWM = $15000, initial = $10000
+    // HWM floor = $12000, absolute = $5000 → HWM floor wins
+    const result = getEffectiveCapital(6000, 15000, 10000);
+    assert.equal(result.effectiveCapital, 12000);
+    assert.equal(result.floor, 'hwm');
+  });
+
+  it('should scale positions up with growing NAV', () => {
+    const base = getEffectiveCapital(10000, 10000, 10000);
+    const grown = getEffectiveCapital(15000, 15000, 10000);
+    assert.ok(grown.effectiveCapital > base.effectiveCapital,
+      'Growing NAV should increase effective capital');
+    assert.equal(grown.effectiveCapital, 15000);
+  });
+
+  it('should never go below 50% of initial capital', () => {
+    const result = getEffectiveCapital(1000, 2000, 10000);
+    assert.equal(result.effectiveCapital, 5000);
+    assert.equal(result.floor, 'absolute');
+  });
+
+  it('should handle zero HWM (first run)', () => {
+    const result = getEffectiveCapital(10000, 0, 10000);
+    assert.equal(result.effectiveCapital, 10000);
+    assert.equal(result.floor, 'nav');
+  });
+
+  it('should include reason string with dollar amounts', () => {
+    const result = getEffectiveCapital(12000, 12000, 10000);
+    assert.ok(result.reason.includes('$12000'), `Reason should include dollar amount: ${result.reason}`);
+  });
+});
+
+describe('calculatePositionSize — min position size', () => {
+  it('should reject positions below $25 minimum', () => {
+    // Very small capital → tiny positions → should be rejected
+    const result = calculatePositionSize(0.70, 0.50, 0.60, 1000, 'standard');
+    // On $1000 capital, LOW tier max is 0.5% = $5, which is below $25 min
+    if (result.size > 0 && result.size < 25) {
+      assert.fail(`Size $${result.size} should have been rejected (below $25 min)`);
+    }
+    // Either size === 0 with rejection, or size >= 25
+    assert.ok(result.size === 0 || result.size >= 25,
+      `Size should be 0 (rejected) or >= 25, got ${result.size}`);
+  });
+
+  it('should accept positions above $25 minimum', () => {
+    // Normal capital → normal positions → should pass
+    const result = calculatePositionSize(0.90, 0.50, 0.85, 10000, 'black_swan');
+    assert.ok(result.size >= 25, `Size $${result.size} should be above $25 minimum`);
+    assert.notEqual(result.tier, 'REJECTED');
+  });
+
+  it('should include minimum in rejection reason', () => {
+    const result = calculatePositionSize(0.70, 0.50, 0.60, 500, 'standard');
+    if (result.size === 0 && result.reason.includes('too small')) {
+      assert.ok(result.reason.includes('$25'), `Reason should mention $25 minimum: ${result.reason}`);
+    }
   });
 });

@@ -17,7 +17,7 @@ import { EnsembleAnalyzer } from './analyzer/ensemble.js';
 import { GeminiAnalyzer } from './analyzer/gemini-analyzer.js';
 import { NewsEnricher } from './enricher/news-enricher.js';
 import { evaluateRisk, shouldReject } from './risk/risk-manager.js';
-import { canOpenTrade, calculateEV, calculatePositionSize, shrinkProbability, getRiskStatus } from './risk/position-control.js';
+import { canOpenTrade, calculateEV, calculatePositionSize, shrinkProbability, getRiskStatus, getEffectiveCapital } from './risk/position-control.js';
 import { checkExit, checkAllExits, executeExit, EXIT_CONFIG } from './risk/exit-manager.js';
 import { updateOpenPositionPrices } from './executor/price-updater.js';
 import { Database } from './db/db.js';
@@ -57,55 +57,66 @@ async function main() {
    *     Includes probability shrinkage and Kelly sizing
    */
   async function safeOpenTrade(trade, metrics = null) {
-    const capital = config.executor.paperCapital || 10000;
+    const initialCapital = config.executor.paperCapital || 10000;
+
+    // Dynamic NAV-based capital
+    const navData = await db.getNetAssetValue(initialCapital);
+    const { effectiveCapital } = getEffectiveCapital(
+      navData.nav, navData.highWaterMark, initialCapital
+    );
+
     const ourProb = trade.ourProbability || 0.5;
     const marketPrice = trade.entryPrice;
-    
+
     // Shrink probability toward market to reduce overconfidence
     // Pass side to avoid penalizing high P(NO) for buy_no trades
     const adjustedProb = shrinkProbability(ourProb, marketPrice, undefined, trade.side);
-    
+
     // Calculate EV with realistic costs (2% bid-ask spread, not 5% taker fees!)
     const evResult = calculateEV(adjustedProb, marketPrice, 0.02);
     trade.ev = evResult.evPct;
     trade.edge = evResult.edge;
     trade.adjustedProbability = adjustedProb;
-    
+
     // Debug: log EV calculation details
     if (trade.streamType === 'short_low') {
       console.log(`[DEBUG:EV] ourProb=${(ourProb*100).toFixed(1)}% | marketPrice=${(marketPrice*100).toFixed(1)}¢ | adjustedProb=${(adjustedProb*100).toFixed(1)}% | EV=${(evResult.evPct*100).toFixed(1)}%`);
     }
-    
-    // Calculate position size with Kelly and tier caps
+
+    // Calculate position size with Kelly and tier caps (using dynamic capital)
     const sizing = calculatePositionSize(
       ourProb,           // Original probability
       marketPrice,
       trade.confidence || 0.5,
-      capital,
+      effectiveCapital,
       trade.streamType || 'standard',
       trade.side || 'buy_yes'
     );
-    
+
     if (sizing.size === 0) {
       console.log(`[RISK] ⛔ Position rejected: ${sizing.reason}`);
       if (metrics) metrics.increment('sizing_rejects');
       return null;
     }
-    
+
     // Use Kelly-based size (may be smaller than requested)
     if (sizing.size < trade.cost) {
       console.log(`[RISK] Sizing adjusted: ${sizing.reason}`);
       trade.cost = sizing.size;
       trade.quantity = trade.cost / trade.entryPrice;
     }
-    
-    // Run all risk checks
-    const check = await canOpenTrade(trade, db, config);
+
+    // Run all risk checks with effective capital
+    const riskConfig = {
+      ...config,
+      executor: { ...config.executor, effectiveCapital },
+    };
+    const check = await canOpenTrade(trade, db, riskConfig);
     if (!check.allowed) {
       if (metrics) metrics.increment('risk_rejects');
       return null;  // Blocked by risk control
     }
-    
+
     // All checks passed - open the trade
     return db.openTrade(trade);
   }
@@ -125,6 +136,17 @@ async function main() {
     const t0 = Date.now();
     console.log(`\n=== Scan #${scanCount} — ${new Date().toISOString()} ===`);
     const metrics = new ScanMetrics();
+
+    // Log NAV at scan start
+    const initialCapital = config.executor.paperCapital || 10000;
+    try {
+      const navData = await db.getNetAssetValue(initialCapital);
+      const pctChange = ((navData.nav - initialCapital) / initialCapital * 100).toFixed(1);
+      const sign = navData.nav >= initialCapital ? '+' : '';
+      console.log(`[NAV] $${navData.nav.toLocaleString('en-US', { maximumFractionDigits: 0 })} (initial: $${initialCapital.toLocaleString('en-US')}, ${sign}${pctChange}%)`);
+    } catch (e) {
+      console.error('[NAV] Error fetching NAV:', e.message);
+    }
 
     try {
       // 1. Scan all five streams
@@ -641,6 +663,17 @@ async function main() {
 
       // Update open position prices
       await updateOpenPositionPrices(db, priceMap);
+
+      // Update high-water mark if NAV increased
+      try {
+        const postNavData = await db.getNetAssetValue(initialCapital);
+        const updated = await db.updateHighWaterMark(postNavData.nav);
+        if (updated) {
+          console.log(`[NAV] New high-water mark: $${postNavData.nav.toFixed(0)}`);
+        }
+      } catch (e) {
+        console.error('[NAV] High-water mark update error:', e.message);
+      }
 
       // Periodic snapshot pruning (every 12th scan)
       if (scanCount % 12 === 0) {

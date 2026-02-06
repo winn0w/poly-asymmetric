@@ -122,6 +122,17 @@ export class Database {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_opp_market_unique ON opportunities (market_id);
     `);
 
+    // Portfolio state table (single row: high-water mark tracking)
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS portfolio_state (
+        id              INT PRIMARY KEY DEFAULT 1,
+        high_water_mark NUMERIC(14,2) NOT NULL DEFAULT 0,
+        updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT single_row CHECK (id = 1)
+      );
+      INSERT INTO portfolio_state (id, high_water_mark) VALUES (1, 0) ON CONFLICT DO NOTHING;
+    `);
+
     // Model calibration tracking table
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS model_calibration (
@@ -712,6 +723,51 @@ export class Database {
     `, params);
 
     return rows[0];
+  }
+
+  // === NAV and High-Water Mark ===
+
+  /**
+   * Calculate net asset value from initial capital + realized + unrealized PnL
+   */
+  async getNetAssetValue(initialCapital) {
+    const { rows } = await this.pool.query(`
+      SELECT
+        COALESCE(SUM(pnl) FILTER (WHERE status = 'closed'), 0) as realized_pnl,
+        COALESCE(SUM(unrealized_pnl) FILTER (WHERE status = 'open'), 0) as unrealized_pnl
+      FROM paper_trades
+    `);
+    const realizedPnl = Number(rows[0].realized_pnl);
+    const unrealizedPnl = Number(rows[0].unrealized_pnl);
+    const nav = initialCapital + realizedPnl + unrealizedPnl;
+
+    // Also fetch current high-water mark
+    const hwm = await this.getHighWaterMark();
+
+    return { nav, realizedPnl, unrealizedPnl, highWaterMark: hwm };
+  }
+
+  /**
+   * Get current high-water mark
+   */
+  async getHighWaterMark() {
+    const { rows } = await this.pool.query(
+      'SELECT high_water_mark FROM portfolio_state WHERE id = 1'
+    );
+    return rows.length > 0 ? Number(rows[0].high_water_mark) : 0;
+  }
+
+  /**
+   * Update high-water mark if current NAV exceeds it
+   */
+  async updateHighWaterMark(nav) {
+    const { rows } = await this.pool.query(
+      `UPDATE portfolio_state SET high_water_mark = $1, updated_at = NOW()
+       WHERE id = 1 AND high_water_mark < $1
+       RETURNING high_water_mark`,
+      [nav]
+    );
+    return rows.length > 0; // true if updated
   }
 
   async close() {

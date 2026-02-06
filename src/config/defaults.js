@@ -139,6 +139,9 @@ export const CONFIG = {
     maxEventPositions: 3,                   // Max 3 positions per event
     maxEventExposure: 500,                  // Max $500 per event
 
+    // Minimum position size
+    minPositionSize: 25,                    // $25 min (below this, skip the trade)
+
     // Slippage
     maxSlippage: 0.05,                      // 5% max acceptable slippage
 

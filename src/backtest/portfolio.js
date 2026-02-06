@@ -14,7 +14,7 @@ export class Portfolio {
   }
 
   get capital() {
-    return this.initialCapital;
+    return this.getEquity();
   }
 
   getRiskMetrics(marketId, streamType, cooldownHours = 4, eventId = null, category = null) {
