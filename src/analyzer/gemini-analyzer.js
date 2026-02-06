@@ -404,10 +404,10 @@ export class GeminiAnalyzer {
       return JSON.parse(text);
     } catch {
       const stripped = text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
-      try { return JSON.parse(stripped); } catch {}
+      try { return JSON.parse(stripped); } catch (e) { /* fallback 1 failed */ }
       const jsonMatch = stripped.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
-        try { return JSON.parse(jsonMatch[0]); } catch {}
+        try { return JSON.parse(jsonMatch[0]); } catch (e) { /* fallback 2 failed */ }
       }
     }
     console.error(`[Gemini] Invalid JSON: ${text.slice(0, 200)}`);

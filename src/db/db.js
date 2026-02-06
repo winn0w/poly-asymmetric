@@ -483,6 +483,53 @@ export class Database {
   }
 
   /**
+   * Get all risk metrics in one query (N+1 optimization)
+   */
+  async getRiskMetrics(marketId, streamType, cooldownHours = 4) {
+    const { rows } = await this.pool.query(`
+      WITH open_trades AS (
+        SELECT * FROM paper_trades WHERE status = 'open'
+      ),
+      closed_recent AS (
+        SELECT * FROM paper_trades 
+        WHERE status = 'closed' 
+        ORDER BY closed_at DESC LIMIT 5
+      )
+      SELECT 
+        (SELECT COALESCE(SUM(cost), 0) FROM open_trades) as total_exposure,
+        (SELECT COALESCE(SUM(cost), 0) FROM open_trades WHERE strategy_type = $1) as strategy_exposure,
+        (SELECT COUNT(*) FROM open_trades) as position_count,
+        (SELECT COUNT(*) FROM open_trades WHERE strategy_type = $1) as stream_position_count,
+        (SELECT COUNT(*) > 0 FROM open_trades WHERE market_id = $2) as has_position,
+        (SELECT COUNT(*) > 0 FROM paper_trades 
+         WHERE market_id = $2 AND status = 'closed' 
+         AND closed_at > NOW() - make_interval(hours => $3)) as in_cooldown,
+        (SELECT MAX(closed_at) FROM closed_recent) as last_trade_time,
+        (SELECT COALESCE(array_agg(pnl ORDER BY closed_at DESC), ARRAY[]::numeric[]) FROM closed_recent) as recent_pnls
+    `, [streamType, marketId, cooldownHours]);
+    
+    const r = rows[0];
+    // Calculate loss streak from recent_pnls
+    let lossStreak = 0;
+    const pnls = r.recent_pnls || [];
+    for (const pnl of pnls) {
+      if (Number(pnl) < 0) lossStreak++;
+      else break;
+    }
+    
+    return {
+      totalExposure: Number(r.total_exposure),
+      strategyExposure: Number(r.strategy_exposure),
+      positionCount: Number(r.position_count),
+      streamPositionCount: Number(r.stream_position_count),
+      hasPosition: r.has_position,
+      inCooldown: r.in_cooldown,
+      lastTradeTime: r.last_trade_time,
+      lossStreak,
+    };
+  }
+
+  /**
    * Update trade with current price and unrealized P&L
    */
   async updateTradePrice(tradeId, currentPrice, unrealizedPnl) {

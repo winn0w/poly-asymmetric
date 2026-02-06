@@ -178,32 +178,53 @@ export class KimiAnalyzer {
   }
 
   /**
-   * Call Kimi API
+   * Call Kimi API with retry logic
    */
-  async _callKimi(prompt, maxTokens = 8192) {
-    const response = await this.client.chat.completions.create({
-      model: this.model,
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0.6,  // Kimi recommended setting
-      max_tokens: maxTokens,
-      response_format: { type: 'json_object' },
-    });
+  async _callKimi(prompt, maxTokens = 8192, retries = 3) {
+    let lastError;
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      try {
+        const response = await this.client.chat.completions.create({
+          model: this.model,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.6,  // Kimi recommended setting
+          max_tokens: maxTokens,
+          response_format: { type: 'json_object' },
+        });
 
-    const text = response.choices[0]?.message?.content?.trim();
+        const text = response.choices[0]?.message?.content?.trim();
+        if (!text) return null;
+        return this._parseJSON(text);
+      } catch (err) {
+        lastError = err;
+        const isRetryable = err.status === 429 || err.status >= 500 || err.code === 'ECONNRESET';
+        if (!isRetryable || attempt === retries) {
+          console.error(`[Kimi] API error (attempt ${attempt}/${retries}): ${err.message}`);
+          throw err;
+        }
+        const delay = Math.min(1000 * Math.pow(2, attempt - 1), 10000);
+        console.warn(`[Kimi] Retry ${attempt}/${retries} after ${delay}ms: ${err.message}`);
+        await sleep(delay);
+      }
+    }
+    throw lastError;
+  }
+
+  _parseJSON(text) {
     if (!text) return null;
-
     try {
       return JSON.parse(text);
     } catch {
-      // Try stripping markdown
       const stripped = text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
-      try { return JSON.parse(stripped); } catch {}
+      try { return JSON.parse(stripped); } catch (e) { /* fallback 1 failed */ }
       const jsonMatch = stripped.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
-        try { return JSON.parse(jsonMatch[0]); } catch {}
+        try { return JSON.parse(jsonMatch[0]); } catch (e) { /* fallback 2 failed */ }
       }
     }
     console.error(`[Kimi] Invalid JSON: ${text.slice(0, 200)}`);
     return null;
   }
 }
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }

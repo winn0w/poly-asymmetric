@@ -173,17 +173,38 @@ export class ClaudeAnalyzer {
   }
 
   /**
-   * Call Claude API
+   * Call Claude API with retry logic
    */
-  async _callClaude(systemPrompt, userPrompt) {
-    const response = await this.client.messages.create({
-      model: this.model,
-      max_tokens: 4096,
-      system: systemPrompt,
-      messages: [{ role: 'user', content: userPrompt }],
-    });
+  async _callClaude(systemPrompt, userPrompt, retries = 3) {
+    let lastError;
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      try {
+        const response = await this.client.messages.create({
+          model: this.model,
+          max_tokens: 4096,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: userPrompt }],
+        });
 
-    const text = response.content[0]?.text?.trim();
+        const text = response.content[0]?.text?.trim();
+        if (!text) return null;
+        return this._parseJSON(text);
+      } catch (err) {
+        lastError = err;
+        const isRetryable = err.status === 429 || err.status >= 500 || err.code === 'ECONNRESET';
+        if (!isRetryable || attempt === retries) {
+          console.error(`[Claude] API error (attempt ${attempt}/${retries}): ${err.message}`);
+          throw err;
+        }
+        const delay = Math.min(1000 * Math.pow(2, attempt - 1), 10000);
+        console.warn(`[Claude] Retry ${attempt}/${retries} after ${delay}ms: ${err.message}`);
+        await sleep(delay);
+      }
+    }
+    throw lastError;
+  }
+
+  _parseJSON(text) {
     if (!text) return null;
 
     try {
@@ -191,13 +212,15 @@ export class ClaudeAnalyzer {
     } catch {
       // Try stripping markdown
       const stripped = text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
-      try { return JSON.parse(stripped); } catch {}
+      try { return JSON.parse(stripped); } catch (e) { /* fallback 1 failed */ }
       const jsonMatch = stripped.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
-        try { return JSON.parse(jsonMatch[0]); } catch {}
+        try { return JSON.parse(jsonMatch[0]); } catch (e) { /* fallback 2 failed */ }
       }
     }
     console.error(`[Claude] Invalid JSON: ${text.slice(0, 200)}`);
     return null;
   }
 }
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }

@@ -202,35 +202,33 @@ export async function canOpenTrade(trade, db, config) {
   
   const reasons = [];
   
+  // Fetch all risk metrics in ONE query (optimized from 7+ queries)
+  const metrics = await db.getRiskMetrics(trade.marketId, trade.streamType, limits.cooldownHours);
+  
   // 1. Check total exposure (80% hard cap)
-  const currentExposure = await db.getTotalOpenExposure();
   const maxExposure = capital * limits.maxExposurePct;
-  if (currentExposure + trade.cost > maxExposure) {
-    reasons.push(`总敞口超限: $${(currentExposure + trade.cost).toFixed(0)} > $${maxExposure.toFixed(0)} (${(limits.maxExposurePct * 100).toFixed(0)}%)`);
+  if (metrics.totalExposure + trade.cost > maxExposure) {
+    reasons.push(`总敞口超限: $${(metrics.totalExposure + trade.cost).toFixed(0)} > $${maxExposure.toFixed(0)} (${(limits.maxExposurePct * 100).toFixed(0)}%)`);
   }
   
   // 2. Check strategy exposure (25% per strategy)
-  const strategyExposure = await db.getStrategyExposure(trade.streamType);
   const maxStrategyExposure = capital * Math.min(limits.maxStrategyPct, streamLimits.maxExposurePct);
-  if (strategyExposure + trade.cost > maxStrategyExposure) {
-    reasons.push(`策略敞口超限: ${trade.streamType} $${(strategyExposure + trade.cost).toFixed(0)} > $${maxStrategyExposure.toFixed(0)}`);
+  if (metrics.strategyExposure + trade.cost > maxStrategyExposure) {
+    reasons.push(`策略敞口超限: ${trade.streamType} $${(metrics.strategyExposure + trade.cost).toFixed(0)} > $${maxStrategyExposure.toFixed(0)}`);
   }
   
   // 3. Check total position count
-  const positionCount = await db.getOpenPositionCount();
-  if (positionCount >= limits.maxPositions) {
-    reasons.push(`总持仓数超限: ${positionCount} >= ${limits.maxPositions}`);
+  if (metrics.positionCount >= limits.maxPositions) {
+    reasons.push(`总持仓数超限: ${metrics.positionCount} >= ${limits.maxPositions}`);
   }
   
   // 4. Check stream position count
-  const streamPositionCount = await db.getStreamPositionCount(trade.streamType);
-  if (streamPositionCount >= streamLimits.maxPositions) {
-    reasons.push(`策略持仓数超限: ${trade.streamType} ${streamPositionCount} >= ${streamLimits.maxPositions}`);
+  if (metrics.streamPositionCount >= streamLimits.maxPositions) {
+    reasons.push(`策略持仓数超限: ${trade.streamType} ${metrics.streamPositionCount} >= ${streamLimits.maxPositions}`);
   }
   
   // 5. Check for duplicate position
-  const hasPosition = await db.hasOpenPosition(trade.marketId);
-  if (hasPosition) {
+  if (metrics.hasPosition) {
     reasons.push(`已有该市场持仓: ${trade.marketId}`);
   }
   
@@ -245,20 +243,15 @@ export async function canOpenTrade(trade, db, config) {
   }
   
   // 8. Check cooldown (same market)
-  const recentTrade = await db.getRecentClosedTrades(trade.marketId, limits.cooldownHours);
-  if (recentTrade) {
+  if (metrics.inCooldown) {
     reasons.push(`市场冷却中: ${trade.marketId} 在 ${limits.cooldownHours}h 内有交易`);
   }
   
   // 9. Check tilt cooldown (consecutive losses)
-  const lossStreak = await db.getRecentLossStreak();
-  if (lossStreak >= limits.tiltLossStreak) {
-    const lastTradeTime = await db.getLastTradeTime();
-    if (lastTradeTime) {
-      const hoursSinceLastTrade = (Date.now() - new Date(lastTradeTime).getTime()) / 3600000;
-      if (hoursSinceLastTrade < limits.tiltCooldownHours) {
-        reasons.push(`连亏冷却中: ${lossStreak}连败, 需等待 ${(limits.tiltCooldownHours - hoursSinceLastTrade).toFixed(1)}h`);
-      }
+  if (metrics.lossStreak >= limits.tiltLossStreak && metrics.lastTradeTime) {
+    const hoursSinceLastTrade = (Date.now() - new Date(metrics.lastTradeTime).getTime()) / 3600000;
+    if (hoursSinceLastTrade < limits.tiltCooldownHours) {
+      reasons.push(`连亏冷却中: ${metrics.lossStreak}连败, 需等待 ${(limits.tiltCooldownHours - hoursSinceLastTrade).toFixed(1)}h`);
     }
   }
   
