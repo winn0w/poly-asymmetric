@@ -446,9 +446,9 @@ export class Database {
     const { rows } = await this.pool.query(
       `SELECT * FROM paper_trades 
        WHERE market_id = $1 AND status = 'closed' 
-       AND closed_at > NOW() - INTERVAL '${hoursAgo} hours'
+       AND closed_at > NOW() - make_interval(hours => $2)
        ORDER BY closed_at DESC LIMIT 1`,
-      [marketId]
+      [marketId, hoursAgo]
     );
     return rows[0] || null;
   }

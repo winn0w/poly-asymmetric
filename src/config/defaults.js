@@ -154,11 +154,11 @@ export const CONFIG = {
 
   // === Database ===
   db: {
-    host: 'localhost',
-    port: 5432,
-    user: 'postgres',
-    password: 'postgres',
-    database: 'poly_asymmetric',
+    host: process.env.DB_HOST || 'localhost',
+    port: Number(process.env.DB_PORT) || 5432,
+    user: process.env.DB_USER || 'postgres',
+    password: process.env.DB_PASSWORD,  // Required from .env, no default
+    database: process.env.DB_DATABASE || 'poly_asymmetric',
   },
 };
 
@@ -167,6 +167,11 @@ export const CONFIG = {
  */
 export function loadConfig(overrides = {}) {
   const config = structuredClone(CONFIG);
+
+  // Validate required env vars
+  if (!config.db.password) {
+    throw new Error('DB_PASSWORD environment variable is required. Set it in .env file.');
+  }
 
   // Env overrides
   if (process.env.MIN_EVENT_VOLUME) config.scanner.minEventVolume = Number(process.env.MIN_EVENT_VOLUME);

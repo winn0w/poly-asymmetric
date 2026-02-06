@@ -21,7 +21,7 @@ export async function startDashboard(db, port = 3002) {
       const stats = await db.getDashboardStats();
       res.json(stats);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error(`[Dashboard] API error: ${err.message}`); res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -32,7 +32,7 @@ export async function startDashboard(db, port = 3002) {
       const trades = await db.getAllTrades(limit);
       res.json(trades);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error(`[Dashboard] API error: ${err.message}`); res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -42,7 +42,7 @@ export async function startDashboard(db, port = 3002) {
       const trades = await db.getOpenTrades();
       res.json(trades);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error(`[Dashboard] API error: ${err.message}`); res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -53,7 +53,7 @@ export async function startDashboard(db, port = 3002) {
       const opps = await db.getRecentOpportunities(limit);
       res.json(opps);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error(`[Dashboard] API error: ${err.message}`); res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -64,7 +64,7 @@ export async function startDashboard(db, port = 3002) {
       const opps = await db.getTopOpportunities(limit);
       res.json(opps);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error(`[Dashboard] API error: ${err.message}`); res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -75,7 +75,7 @@ export async function startDashboard(db, port = 3002) {
       const opps = await db.getAnalyzedOpportunities(minEdge);
       res.json(opps);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error(`[Dashboard] API error: ${err.message}`); res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -86,7 +86,7 @@ export async function startDashboard(db, port = 3002) {
       const scans = await db.getRecentScans(limit);
       res.json(scans);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error(`[Dashboard] API error: ${err.message}`); res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -96,7 +96,7 @@ export async function startDashboard(db, port = 3002) {
       const stats = await db.getTradeStats();
       res.json(stats);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error(`[Dashboard] API error: ${err.message}`); res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -107,7 +107,7 @@ export async function startDashboard(db, port = 3002) {
       const snapshots = await db.getNegRiskSnapshots?.(limit) || [];
       res.json(snapshots);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error(`[Dashboard] API error: ${err.message}`); res.status(500).json({ error: "Internal server error" });
     }
   });
 
@@ -118,7 +118,7 @@ export async function startDashboard(db, port = 3002) {
       const history = await db.getMarketHistory(req.params.marketId, hours);
       res.json(history);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      console.error(`[Dashboard] API error: ${err.message}`); res.status(500).json({ error: "Internal server error" });
     }
   });
 

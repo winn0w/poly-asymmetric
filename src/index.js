@@ -457,9 +457,33 @@ async function main() {
         priceMap[c.marketId] = { yes: c.currentOdds?.yes ?? 0, no: c.currentOdds?.no ?? 0 };
       }
 
+      // Fetch prices for open positions not in current scan (critical fix)
+      const missingMarketIds = openTrades
+        .filter(t => !priceMap[t.market_id])
+        .map(t => t.market_id);
+      
+      if (missingMarketIds.length > 0) {
+        console.log(`[Exit] Fetching prices for ${missingMarketIds.length} positions not in scan...`);
+        for (const marketId of missingMarketIds) {
+          try {
+            const market = await scanner.api.getMarket(marketId);
+            if (market) {
+              const yes = parseFloat(market.outcomePrices?.[0] ?? market.bestAsk ?? 0);
+              const no = parseFloat(market.outcomePrices?.[1] ?? market.bestBid ?? 0) || (1 - yes);
+              priceMap[marketId] = { yes, no };
+            }
+          } catch (err) {
+            console.error(`[Exit] Failed to fetch price for ${marketId}: ${err.message}`);
+          }
+        }
+      }
+
       for (const t of openTrades) {
         const px = priceMap[t.market_id];
-        if (!px) continue;
+        if (!px) {
+          console.warn(`[Exit] ⚠️ No price available for position ${t.market_id?.slice(0,8)} - cannot check exit`);
+          continue;
+        }
 
         // Current YES price (exit-manager expects YES price)
         const currentYesPrice = px.yes;
