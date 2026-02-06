@@ -257,8 +257,12 @@ export class EnsembleAnalyzer {
     const noPrice = candidate.currentOdds?.no ?? (1 - (candidate.currentOdds?.yes ?? 0));
     const edge = ensemble.reversalPlausibility - noPrice;
 
-    // All models must recommend buy_no for consensus
-    const allRecommendBuyNo = results.every(r => r?.analysis?.recommendation === 'buy_no');
+    // Majority vote: 2/3 models must recommend buy_no (was: all models)
+    const buyNoVotes = results.filter(r => r?.analysis?.recommendation === 'buy_no').length;
+    const totalVotes = results.filter(r => r?.analysis?.recommendation).length;
+    const majorityBuyNo = totalVotes > 0 && buyNoVotes >= Math.ceil(totalVotes * 0.67);
+    
+    console.log(`[Ensemble:BS] Votes: ${buyNoVotes}/${totalVotes} buy_no | Edge: ${(edge*100).toFixed(1)}% | ${majorityBuyNo ? 'PASS' : 'FAIL'}`);
 
     return {
       candidate,
@@ -272,9 +276,10 @@ export class EnsembleAnalyzer {
         geminiPlausibility: geminiResult?.analysis?.reversal_plausibility,
         claudePlausibility: claudeResult?.analysis?.reversal_plausibility,
         kimiPlausibility: kimiResult?.analysis?.reversal_plausibility,
-        recommendation: allRecommendBuyNo && edge >= (this.config.minEdgeBlackSwan ?? 0.12) ? 'buy_no' : 'pass',
+        recommendation: majorityBuyNo && edge >= (this.config.minEdgeBlackSwan ?? 0.12) ? 'buy_no' : 'pass',
+        votes: { buyNo: buyNoVotes, total: totalVotes },
       },
-      tradeable: allRecommendBuyNo && edge >= (this.config.minEdgeBlackSwan ?? 0.12),
+      tradeable: majorityBuyNo && edge >= (this.config.minEdgeBlackSwan ?? 0.12),
       modelsUsed: ensemble.modelsUsed,
       rawResults: { gemini: geminiResult, claude: claudeResult, kimi: kimiResult },
     };
