@@ -468,9 +468,14 @@ async function main() {
           try {
             const market = await scanner.api.getMarket(marketId);
             if (market) {
-              const yes = parseFloat(market.outcomePrices?.[0] ?? market.bestAsk ?? 0);
-              const no = parseFloat(market.outcomePrices?.[1] ?? market.bestBid ?? 0) || (1 - yes);
+              // outcomePrices is a JSON string, need to parse it
+              const prices = typeof market.outcomePrices === 'string' 
+                ? JSON.parse(market.outcomePrices) 
+                : market.outcomePrices;
+              const yes = parseFloat(prices?.[0] ?? market.bestAsk ?? 0);
+              const no = parseFloat(prices?.[1] ?? market.bestBid ?? 0) || (1 - yes);
               priceMap[marketId] = { yes, no };
+              console.log(`[Exit] Price for ${marketId}: YES=${(yes*100).toFixed(1)}% NO=${(no*100).toFixed(1)}%`);
             }
           } catch (err) {
             console.error(`[Exit] Failed to fetch price for ${marketId}: ${err.message}`);
