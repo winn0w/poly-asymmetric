@@ -14,6 +14,7 @@ export class Database {
       database: config.database || 'poly_asymmetric',
       max: 10,
       idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 5000,
     });
     this.pool.on('error', (err) => console.error('[DB] Pool error:', err.message));
   }
@@ -108,6 +109,19 @@ export class Database {
       CREATE INDEX IF NOT EXISTS idx_trade_market ON paper_trades (market_id);
     `);
 
+    // Add event_id and category columns for concentration risk checks
+    await this.pool.query(`
+      ALTER TABLE paper_trades ADD COLUMN IF NOT EXISTS event_id TEXT;
+      ALTER TABLE paper_trades ADD COLUMN IF NOT EXISTS category TEXT;
+      CREATE INDEX IF NOT EXISTS idx_trade_event ON paper_trades (event_id) WHERE status = 'open';
+      CREATE INDEX IF NOT EXISTS idx_trade_category ON paper_trades (category) WHERE status = 'open';
+    `);
+
+    // Ensure UNIQUE constraint on opportunities.market_id for UPSERT
+    await this.pool.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_opp_market_unique ON opportunities (market_id);
+    `);
+
     console.log('[DB] Tables and indexes ready');
   }
 
@@ -140,19 +154,22 @@ export class Database {
 
   async saveSnapshots(snapshots) {
     if (snapshots.length === 0) return;
-    // Batch insert
-    const values = [];
-    const params = [];
-    let idx = 1;
-    for (const s of snapshots) {
-      values.push(`($${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++})`);
-      params.push(s.marketId, s.eventId, s.yesPrice, s.noPrice, s.volume24h, s.liquidity);
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < snapshots.length; i += CHUNK_SIZE) {
+      const chunk = snapshots.slice(i, i + CHUNK_SIZE);
+      const values = [];
+      const params = [];
+      let idx = 1;
+      for (const s of chunk) {
+        values.push(`($${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++})`);
+        params.push(s.marketId, s.eventId, s.yesPrice, s.noPrice, s.volume24h, s.liquidity);
+      }
+      await this.pool.query(
+        `INSERT INTO market_snapshots (market_id, event_id, yes_price, no_price, volume_24h, liquidity)
+         VALUES ${values.join(', ')}`,
+        params
+      );
     }
-    await this.pool.query(
-      `INSERT INTO market_snapshots (market_id, event_id, yes_price, no_price, volume_24h, liquidity)
-       VALUES ${values.join(', ')}`,
-      params
-    );
   }
 
   async getMarketHistory(marketId, hours = 24) {
@@ -163,6 +180,17 @@ export class Database {
       [marketId, hours]
     );
     return rows;
+  }
+
+  async pruneOldSnapshots(days = 7) {
+    const { rowCount } = await this.pool.query(
+      `DELETE FROM market_snapshots WHERE snapshot_at < NOW() - make_interval(days => $1)`,
+      [days]
+    );
+    if (rowCount > 0) {
+      console.log(`[DB] Pruned ${rowCount} old snapshots (>${days} days)`);
+    }
+    return rowCount;
   }
 
   // === Opportunities ===
@@ -266,25 +294,21 @@ export class Database {
   }
 
   async getRecentOpportunities(limit = 50) {
-    // Return unique opportunities, prioritize those with AI analysis
     const { rows } = await this.pool.query(
-      `SELECT DISTINCT ON (market_id) * FROM opportunities 
-       ORDER BY market_id, 
+      `SELECT * FROM (
+         SELECT *, ROW_NUMBER() OVER (
+           PARTITION BY market_id
+           ORDER BY
+             CASE WHEN gemini_reasoning IS NOT NULL THEN 0 ELSE 1 END,
+             updated_at DESC NULLS LAST,
+             created_at DESC
+         ) as rn FROM opportunities
+       ) t WHERE rn = 1
+       ORDER BY
          CASE WHEN gemini_reasoning IS NOT NULL THEN 0 ELSE 1 END,
-         updated_at DESC NULLS LAST,
-         created_at DESC 
+         COALESCE(updated_at, created_at) DESC
        LIMIT $1`, [limit]
     );
-    
-    // Re-sort by analysis status and recency
-    rows.sort((a, b) => {
-      // Analyzed first
-      if (a.gemini_reasoning && !b.gemini_reasoning) return -1;
-      if (!a.gemini_reasoning && b.gemini_reasoning) return 1;
-      // Then by date
-      return new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at);
-    });
-    
     return rows;
   }
 
@@ -310,14 +334,15 @@ export class Database {
     const { rows } = await this.pool.query(
       `INSERT INTO paper_trades (opportunity_id, market_id, event_title, market_question,
         side, entry_price, quantity, cost, gemini_edge, gemini_confidence,
-        stream_type, oracle_risk, wash_risk)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        stream_type, oracle_risk, wash_risk, event_id, category)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        RETURNING id`,
       [
         trade.opportunityId || null, trade.marketId, trade.eventTitle, trade.marketQuestion,
         trade.side, trade.entryPrice, trade.quantity, trade.cost,
         trade.geminiEdge, trade.geminiConfidence,
-        trade.streamType || 'standard', trade.oracleRisk, trade.washRisk
+        trade.streamType || 'standard', trade.oracleRisk, trade.washRisk,
+        trade.eventId || null, trade.category || null
       ]
     );
     return rows[0].id;
@@ -485,38 +510,45 @@ export class Database {
   /**
    * Get all risk metrics in one query (N+1 optimization)
    */
-  async getRiskMetrics(marketId, streamType, cooldownHours = 4) {
+  async getRiskMetrics(marketId, streamType, cooldownHours = 4, eventId = null, category = null) {
     const { rows } = await this.pool.query(`
       WITH open_trades AS (
         SELECT * FROM paper_trades WHERE status = 'open'
       ),
       closed_recent AS (
-        SELECT * FROM paper_trades 
-        WHERE status = 'closed' 
+        SELECT * FROM paper_trades
+        WHERE status = 'closed'
         ORDER BY closed_at DESC LIMIT 5
+      ),
+      daily_closed AS (
+        SELECT * FROM paper_trades
+        WHERE status = 'closed' AND closed_at > NOW() - INTERVAL '24 hours'
       )
-      SELECT 
+      SELECT
         (SELECT COALESCE(SUM(cost), 0) FROM open_trades) as total_exposure,
         (SELECT COALESCE(SUM(cost), 0) FROM open_trades WHERE stream_type = $1) as strategy_exposure,
         (SELECT COUNT(*) FROM open_trades) as position_count,
         (SELECT COUNT(*) FROM open_trades WHERE stream_type = $1) as stream_position_count,
         (SELECT COUNT(*) > 0 FROM open_trades WHERE market_id = $2) as has_position,
-        (SELECT COUNT(*) > 0 FROM paper_trades 
-         WHERE market_id = $2 AND status = 'closed' 
+        (SELECT COUNT(*) > 0 FROM paper_trades
+         WHERE market_id = $2 AND status = 'closed'
          AND closed_at > NOW() - make_interval(hours => $3)) as in_cooldown,
         (SELECT MAX(closed_at) FROM closed_recent) as last_trade_time,
-        (SELECT COALESCE(array_agg(pnl ORDER BY closed_at DESC), ARRAY[]::numeric[]) FROM closed_recent) as recent_pnls
-    `, [streamType, marketId, cooldownHours]);
-    
+        (SELECT COALESCE(array_agg(pnl ORDER BY closed_at DESC), ARRAY[]::numeric[]) FROM closed_recent) as recent_pnls,
+        (SELECT COUNT(*) FROM open_trades WHERE event_id = $4) as event_position_count,
+        (SELECT COALESCE(SUM(cost), 0) FROM open_trades WHERE event_id = $4) as event_exposure,
+        (SELECT COALESCE(SUM(cost), 0) FROM open_trades WHERE category = $5) as category_exposure,
+        (SELECT COALESCE(SUM(pnl), 0) FROM daily_closed) as daily_realized_pnl
+    `, [streamType, marketId, cooldownHours, eventId, category]);
+
     const r = rows[0];
-    // Calculate loss streak from recent_pnls
     let lossStreak = 0;
     const pnls = r.recent_pnls || [];
     for (const pnl of pnls) {
       if (Number(pnl) < 0) lossStreak++;
       else break;
     }
-    
+
     return {
       totalExposure: Number(r.total_exposure),
       strategyExposure: Number(r.strategy_exposure),
@@ -526,6 +558,10 @@ export class Database {
       inCooldown: r.in_cooldown,
       lastTradeTime: r.last_trade_time,
       lossStreak,
+      eventPositionCount: Number(r.event_position_count),
+      eventExposure: Number(r.event_exposure),
+      categoryExposure: Number(r.category_exposure),
+      dailyRealizedPnl: Number(r.daily_realized_pnl),
     };
   }
 
@@ -539,6 +575,38 @@ export class Database {
        WHERE id = $3`,
       [currentPrice, unrealizedPnl, tradeId]
     );
+  }
+
+  async batchUpdateTradePrices(updates) {
+    if (!updates || updates.length === 0) return;
+    const ids = [];
+    const prices = [];
+    const pnls = [];
+    for (const u of updates) {
+      ids.push(u.tradeId);
+      prices.push(u.currentPrice);
+      pnls.push(u.unrealizedPnl);
+    }
+    await this.pool.query(
+      `UPDATE paper_trades AS t SET
+         current_price = v.price,
+         unrealized_pnl = v.pnl,
+         price_updated_at = NOW()
+       FROM (SELECT unnest($1::int[]) AS id, unnest($2::numeric[]) AS price, unnest($3::numeric[]) AS pnl) AS v
+       WHERE t.id = v.id`,
+      [ids, prices, pnls]
+    );
+  }
+
+  /**
+   * Get daily realized P&L (for circuit breaker)
+   */
+  async getDailyRealizedPnl() {
+    const { rows } = await this.pool.query(
+      `SELECT COALESCE(SUM(pnl), 0) as total FROM paper_trades
+       WHERE status = 'closed' AND closed_at > NOW() - INTERVAL '24 hours'`
+    );
+    return Number(rows[0].total);
   }
 
   /**

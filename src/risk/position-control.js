@@ -13,9 +13,12 @@
 
 // Default limits (can be overridden by config)
 const DEFAULT_LIMITS = {
-  maxExposurePct: 0.80,      // 80% of capital - HARD CAP
+  maxExposurePct: 0.50,      // 50% of capital - aligned with config ($5,000 on $10k)
   maxStrategyPct: 0.25,      // 25% per strategy - NO EXCEPTIONS
-  maxPositions: 25,          // Total open positions
+  maxPositions: 20,          // Total open positions (was 25)
+  maxEventPositions: 3,      // Max positions per event
+  maxEventExposure: 500,     // Max $500 per event
+  maxCategoryExposurePct: 0.15, // 15% per category ($1,500 on $10k)
   minEV: 0.03,               // 3% minimum EV after spread
   minConfidence: 0.50,       // 50% minimum confidence
   spreadPct: 0.02,           // 2% bid-ask spread (actual cost!)
@@ -24,16 +27,17 @@ const DEFAULT_LIMITS = {
   tiltLossStreak: 3,         // Losses to trigger tilt cooldown
   kellyFraction: 0.25,       // Quarter-Kelly (conservative)
   shrinkageAlpha: 0.45,      // Shrinkage toward market price
+  dailyLossLimitPct: 0.05,   // 5% daily loss circuit breaker
 };
 
 // Stream-specific limits (all must respect 25% cap)
 const STREAM_LIMITS = {
-  negrisk_arb: { maxPositions: 10, maxExposurePct: 0.25, kellyFraction: 0.50 },  // Higher Kelly for arb
-  black_swan: { maxPositions: 100, maxExposurePct: 0.40, kellyFraction: 0.15 },  // 40% max exposure, no position count limit
-  short_low: { maxPositions: 10, maxExposurePct: 0.10, kellyFraction: 0.25 },
-  multi_outcome: { maxPositions: 5, maxExposurePct: 0.15, kellyFraction: 0.25 },
-  breakout: { maxPositions: 5, maxExposurePct: 0.10, kellyFraction: 0.20 },
-  standard: { maxPositions: 10, maxExposurePct: 0.15, kellyFraction: 0.25 },
+  negrisk_arb:   { maxPositions: 8,  maxExposurePct: 0.25, kellyFraction: 0.50 },
+  black_swan:    { maxPositions: 8,  maxExposurePct: 0.25, kellyFraction: 0.15 },
+  short_low:     { maxPositions: 5,  maxExposurePct: 0.10, kellyFraction: 0.25 },
+  multi_outcome: { maxPositions: 4,  maxExposurePct: 0.15, kellyFraction: 0.25 },
+  breakout:      { maxPositions: 3,  maxExposurePct: 0.10, kellyFraction: 0.20 },
+  standard:      { maxPositions: 5,  maxExposurePct: 0.10, kellyFraction: 0.25 },
 };
 
 /**
@@ -197,15 +201,35 @@ export function calculatePositionSize(ourProbability, marketPrice, confidence, c
  */
 export async function canOpenTrade(trade, db, config) {
   const capital = config.executor?.paperCapital || 10000;
-  const limits = { ...DEFAULT_LIMITS, ...(config.executor?.limits || {}) };
+  // Wire executor config values to DEFAULT_LIMITS keys
+  const executorOverrides = {};
+  if (config.executor?.maxTotalExposure) {
+    executorOverrides.maxExposurePct = config.executor.maxTotalExposure / capital;
+  }
+  if (config.executor?.maxOpenPositions) {
+    executorOverrides.maxPositions = config.executor.maxOpenPositions;
+  }
+  if (config.executor?.maxCategoryExposure) {
+    executorOverrides.maxCategoryExposurePct = config.executor.maxCategoryExposure / capital;
+  }
+  if (config.executor?.maxEventPositions) {
+    executorOverrides.maxEventPositions = config.executor.maxEventPositions;
+  }
+  if (config.executor?.maxEventExposure) {
+    executorOverrides.maxEventExposure = config.executor.maxEventExposure;
+  }
+  const limits = { ...DEFAULT_LIMITS, ...executorOverrides };
   const streamLimits = STREAM_LIMITS[trade.streamType] || STREAM_LIMITS.standard;
-  
+
   const reasons = [];
-  
+
   // Fetch all risk metrics in ONE query (optimized from 7+ queries)
-  const metrics = await db.getRiskMetrics(trade.marketId, trade.streamType, limits.cooldownHours);
-  
-  // 1. Check total exposure (80% hard cap)
+  const metrics = await db.getRiskMetrics(
+    trade.marketId, trade.streamType, limits.cooldownHours,
+    trade.eventId || null, trade.category || null
+  );
+
+  // 1. Check total exposure (50% hard cap)
   const maxExposure = capital * limits.maxExposurePct;
   if (metrics.totalExposure + trade.cost > maxExposure) {
     reasons.push(`总敞口超限: $${(metrics.totalExposure + trade.cost).toFixed(0)} > $${maxExposure.toFixed(0)} (${(limits.maxExposurePct * 100).toFixed(0)}%)`);
@@ -231,23 +255,44 @@ export async function canOpenTrade(trade, db, config) {
   if (metrics.hasPosition) {
     reasons.push(`已有该市场持仓: ${trade.marketId}`);
   }
-  
-  // 6. Check minimum EV
+
+  // 6. Check event concentration
+  if (trade.eventId && metrics.eventPositionCount >= limits.maxEventPositions) {
+    reasons.push(`事件集中度超限: ${metrics.eventPositionCount} >= ${limits.maxEventPositions} positions on event`);
+  }
+  if (trade.eventId && metrics.eventExposure + trade.cost > limits.maxEventExposure) {
+    reasons.push(`事件敞口超限: event $${(metrics.eventExposure + trade.cost).toFixed(0)} > $${limits.maxEventExposure}`);
+  }
+
+  // 7. Check category concentration
+  if (trade.category) {
+    const maxCategoryExposure = capital * limits.maxCategoryExposurePct;
+    if (metrics.categoryExposure + trade.cost > maxCategoryExposure) {
+      reasons.push(`类别敞口超限: ${trade.category} $${(metrics.categoryExposure + trade.cost).toFixed(0)} > $${maxCategoryExposure.toFixed(0)}`);
+    }
+  }
+
+  // 8. Circuit breaker: daily loss limit
+  if (metrics.dailyRealizedPnl < -(capital * limits.dailyLossLimitPct)) {
+    reasons.push(`日亏损熔断: $${metrics.dailyRealizedPnl.toFixed(0)} < -$${(capital * limits.dailyLossLimitPct).toFixed(0)}`);
+  }
+
+  // 9. Check minimum EV
   if (trade.ev !== undefined && trade.ev < limits.minEV) {
     reasons.push(`EV过低: ${(trade.ev * 100).toFixed(1)}% < ${(limits.minEV * 100).toFixed(0)}%`);
   }
-  
-  // 7. Check minimum confidence
+
+  // 10. Check minimum confidence
   if (trade.confidence !== undefined && trade.confidence < limits.minConfidence) {
     reasons.push(`置信度过低: ${(trade.confidence * 100).toFixed(0)}% < ${(limits.minConfidence * 100).toFixed(0)}%`);
   }
-  
-  // 8. Check cooldown (same market)
+
+  // 11. Check cooldown (same market)
   if (metrics.inCooldown) {
     reasons.push(`市场冷却中: ${trade.marketId} 在 ${limits.cooldownHours}h 内有交易`);
   }
-  
-  // 9. Check tilt cooldown (consecutive losses)
+
+  // 12. Check tilt cooldown (consecutive losses)
   if (metrics.lossStreak >= limits.tiltLossStreak && metrics.lastTradeTime) {
     const hoursSinceLastTrade = (Date.now() - new Date(metrics.lastTradeTime).getTime()) / 3600000;
     if (hoursSinceLastTrade < limits.tiltCooldownHours) {
@@ -270,14 +315,22 @@ export async function canOpenTrade(trade, db, config) {
  */
 export async function getRiskStatus(db, config) {
   const capital = config.executor?.paperCapital || 10000;
-  const limits = { ...DEFAULT_LIMITS, ...(config.executor?.limits || {}) };
-  
-  const [exposure, positionCount, lossStreak] = await Promise.all([
+  const executorOverrides = {};
+  if (config.executor?.maxTotalExposure) {
+    executorOverrides.maxExposurePct = config.executor.maxTotalExposure / capital;
+  }
+  if (config.executor?.maxOpenPositions) {
+    executorOverrides.maxPositions = config.executor.maxOpenPositions;
+  }
+  const limits = { ...DEFAULT_LIMITS, ...executorOverrides };
+
+  const [exposure, positionCount, lossStreak, dailyPnl] = await Promise.all([
     db.getTotalOpenExposure(),
     db.getOpenPositionCount(),
     db.getRecentLossStreak(),
+    db.getDailyRealizedPnl(),
   ]);
-  
+
   return {
     capital,
     exposure,
@@ -287,6 +340,8 @@ export async function getRiskStatus(db, config) {
     maxPositions: limits.maxPositions,
     lossStreak,
     inTiltCooldown: lossStreak >= limits.tiltLossStreak,
+    dailyPnl,
+    circuitBreakerActive: dailyPnl < -(capital * limits.dailyLossLimitPct),
   };
 }
 

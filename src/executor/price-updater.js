@@ -3,38 +3,9 @@
  * Updates unrealized P&L for dashboard display
  */
 
-const GAMMA_API = 'https://gamma-api.polymarket.com';
+import { PolymarketAPI } from '../scanner/polymarket-api.js';
 
-/**
- * Fetch current price for a market
- * @param {string} marketId - Polymarket market ID
- * @returns {Object|null} { yes: number, no: number }
- */
-async function fetchMarketPrice(marketId) {
-  try {
-    const url = `${GAMMA_API}/markets?id=${marketId}`;
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    
-    const data = await response.json();
-    const market = data?.[0];
-    if (!market) return null;
-    
-    // outcomePrices is a JSON string like '["0.97","0.03"]' for [YES, NO]
-    let prices = market.outcomePrices;
-    if (typeof prices === 'string') {
-      prices = JSON.parse(prices);
-    }
-    
-    const yesPrice = parseFloat(prices?.[0]) || 0;
-    const noPrice = parseFloat(prices?.[1]) || (1 - yesPrice);
-    
-    return { yes: yesPrice, no: noPrice };
-  } catch (err) {
-    console.error(`[PriceUpdater] Error fetching ${marketId}:`, err.message);
-    return null;
-  }
-}
+const api = new PolymarketAPI();
 
 /**
  * Calculate unrealized P&L for a position
@@ -46,7 +17,7 @@ function calculateUnrealizedPnl(trade, currentPrice) {
   const side = trade.side;
   const entryPrice = parseFloat(trade.entry_price);
   const quantity = parseFloat(trade.quantity) || (parseFloat(trade.cost) / entryPrice);
-  
+
   // Get current price based on side
   let currentPriceForSide;
   if (side === 'buy_yes') {
@@ -57,11 +28,11 @@ function calculateUnrealizedPnl(trade, currentPrice) {
     // For sell positions, it's more complex - skip for now
     return { currentPrice: null, unrealizedPnl: 0, unrealizedPnlPct: 0 };
   }
-  
+
   // Unrealized P&L = (current_price - entry_price) * quantity
   const unrealizedPnl = (currentPriceForSide - entryPrice) * quantity;
   const unrealizedPnlPct = (currentPriceForSide - entryPrice) / entryPrice;
-  
+
   return {
     currentPrice: currentPriceForSide,
     unrealizedPnl,
@@ -72,41 +43,77 @@ function calculateUnrealizedPnl(trade, currentPrice) {
 /**
  * Update all open positions with current prices
  * @param {Database} db - Database instance
+ * @param {Object} priceMap - Optional pre-fetched prices keyed by marketId { marketId: { yes, no } }
  */
-export async function updateOpenPositionPrices(db) {
+export async function updateOpenPositionPrices(db, priceMap = {}) {
   const openTrades = await db.getOpenTrades();
   if (openTrades.length === 0) {
     console.log('[PriceUpdater] No open positions to update');
     return;
   }
-  
+
   console.log(`[PriceUpdater] Updating ${openTrades.length} positions...`);
-  
-  let updated = 0;
-  let totalUnrealizedPnl = 0;
-  
+
+  // Identify markets that need fetching (not in priceMap)
+  const needFetch = new Set();
   for (const trade of openTrades) {
-    const price = await fetchMarketPrice(trade.market_id);
-    if (!price) continue;
-    
-    const pnl = calculateUnrealizedPnl(trade, price);
-    if (pnl.currentPrice === null) continue;
-    
-    // Update database
-    await db.updateTradePrice(trade.id, pnl.currentPrice, pnl.unrealizedPnl);
-    
-    updated++;
-    totalUnrealizedPnl += pnl.unrealizedPnl;
-    
-    // Rate limit
+    if (!priceMap[trade.market_id]) {
+      needFetch.add(trade.market_id);
+    }
+  }
+
+  // Fetch missing prices via PolymarketAPI (with built-in retry/rate-limit)
+  const fetchErrors = [];
+  for (const marketId of needFetch) {
+    try {
+      const market = await api.getMarket(marketId);
+      if (market) {
+        let prices = market.outcomePrices;
+        if (typeof prices === 'string') {
+          prices = JSON.parse(prices);
+        }
+        const yesPrice = parseFloat(prices?.[0]) || 0;
+        const noPrice = parseFloat(prices?.[1]) || (1 - yesPrice);
+        priceMap[marketId] = { yes: yesPrice, no: noPrice };
+      }
+    } catch (err) {
+      fetchErrors.push(marketId);
+    }
     await sleep(100);
   }
-  
-  console.log(`[PriceUpdater] Updated ${updated}/${openTrades.length} | Total unrealized P&L: $${totalUnrealizedPnl.toFixed(2)}`);
-  
-  return { updated, totalUnrealizedPnl };
+  if (fetchErrors.length > 0) {
+    console.warn(`[PriceUpdater] Failed to fetch ${fetchErrors.length} markets`);
+  }
+
+  // Calculate PnL and collect batch updates
+  const updates = [];
+  let totalUnrealizedPnl = 0;
+
+  for (const trade of openTrades) {
+    const price = priceMap[trade.market_id];
+    if (!price) continue;
+
+    const pnl = calculateUnrealizedPnl(trade, price);
+    if (pnl.currentPrice === null) continue;
+
+    updates.push({
+      tradeId: trade.id,
+      currentPrice: pnl.currentPrice,
+      unrealizedPnl: pnl.unrealizedPnl,
+    });
+    totalUnrealizedPnl += pnl.unrealizedPnl;
+  }
+
+  // Batch update all trades in one query
+  if (updates.length > 0) {
+    await db.batchUpdateTradePrices(updates);
+  }
+
+  console.log(`[PriceUpdater] Updated ${updates.length}/${openTrades.length} | Total unrealized P&L: $${totalUnrealizedPnl.toFixed(2)}`);
+
+  return { updated: updates.length, totalUnrealizedPnl };
 }
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
-export default { updateOpenPositionPrices, fetchMarketPrice, calculateUnrealizedPnl };
+export default { updateOpenPositionPrices, calculateUnrealizedPnl };

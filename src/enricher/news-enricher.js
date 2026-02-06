@@ -118,6 +118,18 @@ export class NewsEnricher {
         data = { summary, severity, articles, source: this.provider, fetchedAt: new Date().toISOString() };
       }
 
+      // Evict oldest entries if cache exceeds 500 items
+      if (this.cache.size >= 500) {
+        this.pruneCache();
+        // If still too large after pruning, remove oldest 100
+        if (this.cache.size >= 500) {
+          const keys = Array.from(this.cache.keys());
+          for (let i = 0; i < 100 && i < keys.length; i++) {
+            this.cache.delete(keys[i]);
+          }
+        }
+      }
+
       // Cache result
       this.cache.set(cacheKey, { data, timestamp: Date.now() });
       return data;
@@ -298,6 +310,19 @@ Return JSON:
 
   clearCache() {
     this.cache.clear();
+  }
+
+  /**
+   * Prune expired cache entries (TTL-based eviction)
+   */
+  pruneCache() {
+    const cacheTime = this.provider === 'grok' ? 1800000 : 3600000;
+    const now = Date.now();
+    for (const [key, entry] of this.cache) {
+      if (now - entry.timestamp > cacheTime) {
+        this.cache.delete(key);
+      }
+    }
   }
 }
 

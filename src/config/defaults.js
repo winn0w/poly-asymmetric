@@ -42,6 +42,21 @@ export const CONFIG = {
     // NegRisk arbitrage
     negRiskMinOverround: 0.025,             // 2.5% minimum arbitrage profit after fees
     negRiskMinDepth: 500,                   // $500 minimum orderbook depth
+    negRiskMinLegLiquidity: 100,            // $100 min liquidity per leg
+    negRiskMaxLegs: 20,                     // Max outcomes in NegRisk arb
+
+    // Short Low per-category base rates
+    shortLowBaseRates: {
+      politics: 0.003,
+      geopolitics: 0.002,
+      economics: 0.003,
+      tech: 0.005,
+      entertainment: 0.008,
+      crypto: 0.010,
+      sports: 0.010,
+      social: 0.008,
+      other: 0.004,
+    },
 
     // Category score weights (updated for v3)
     categoryWeights: {
@@ -120,7 +135,9 @@ export const CONFIG = {
     // Portfolio limits
     maxTotalExposure: 5000,                 // $5000 total (50% of capital)
     maxCategoryExposure: 1500,              // $1500 max per category
-    maxOpenPositions: 25,                   // 25 max
+    maxOpenPositions: 20,                   // 20 max (was 25)
+    maxEventPositions: 3,                   // Max 3 positions per event
+    maxEventExposure: 500,                  // Max $500 per event
 
     // Slippage
     maxSlippage: 0.05,                      // 5% max acceptable slippage

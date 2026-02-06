@@ -159,20 +159,36 @@ async function main() {
       
       for (const arb of negRiskCandidates.slice(0, 5)) {
         console.log(`[NegRisk] ${arb.arbType}: ${arb.eventTitle.slice(0, 50)} | profit: ${(arb.arbProfit * 100).toFixed(2)}% | liquidity: $${arb.totalLiquidity}`);
-        
+
         // Save NegRisk snapshot
         await db.saveNegRiskSnapshot?.(arb);
 
-        // Execute arbitrage trades (paper mode)
+        // Execute arbitrage trades through risk system
         if (arb.arbProfit >= (config.scanner.negRiskMinOverround || 0.025)) {
           // Position sizing for arbitrage (higher than normal)
           const sizePct = arb.arbProfit >= 0.05 ? 1.0 : arb.arbProfit >= 0.03 ? 0.7 : 0.5;
           const cost = config.executor.maxPositionArb * sizePct;
 
-          console.log(`[Trade] ✅ negrisk/${arb.arbType} ${arb.eventTitle.slice(0, 40)} | profit ${(arb.arbProfit * 100).toFixed(1)}% | $${cost}`);
-          newTrades++;
-          
-          // In paper mode, we just log; real execution would use CLOB orders
+          // Route through safeOpenTrade so risk checks + DB tracking apply
+          const tradeId = await safeOpenTrade({
+            marketId: arb.marketId || arb.eventId,
+            eventId: arb.eventId,
+            category: arb.category,
+            eventTitle: arb.eventTitle,
+            marketQuestion: `NegRisk ${arb.arbType}: ${arb.eventTitle}`,
+            side: 'buy_yes',
+            entryPrice: 1 - arb.arbProfit,  // Effective cost per $1 payout
+            quantity: cost / (1 - arb.arbProfit),
+            cost,
+            ourProbability: 1.0,  // Arbitrage = guaranteed profit
+            confidence: 0.95,
+            geminiEdge: arb.arbProfit,
+            streamType: 'negrisk_arb',
+          });
+          if (tradeId) {
+            newTrades++;
+            console.log(`[Trade] ✅ negrisk/${arb.arbType} ${arb.eventTitle.slice(0, 40)} | profit ${(arb.arbProfit * 100).toFixed(1)}% | $${cost}`);
+          }
         }
       }
 
@@ -263,6 +279,8 @@ async function main() {
 
               const tradeId = await safeOpenTrade({
                 marketId: r.candidate.marketId,
+                eventId: r.candidate.eventId,
+                category: r.candidate.category,
                 eventTitle: r.candidate.eventTitle,
                 marketQuestion: r.candidate.marketQuestion,
                 side,
@@ -367,6 +385,8 @@ async function main() {
             
             const tradeId = await safeOpenTrade({
               marketId: c.marketId,
+              eventId: c.eventId,
+              category: c.category,
               eventTitle: c.eventTitle,
               marketQuestion: c.marketQuestion,
               side,
@@ -423,6 +443,8 @@ async function main() {
 
                 const tradeId = await safeOpenTrade({
                   marketId: c.marketId,
+                  eventId: c.eventId,
+                  category: c.category,
                   eventTitle: c.eventTitle,
                   marketQuestion: c.marketQuestion,
                   side: 'buy_yes',

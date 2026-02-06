@@ -69,7 +69,7 @@ export class MarketScanner {
       const validMarkets = [];
 
       // Check if this is a NegRisk event (multi-outcome with mutual exclusivity)
-      const isNegRiskEvent = event.negRisk === true || markets.length >= 3;
+      const isNegRiskEvent = event.negRisk === true;
       if (isNegRiskEvent) {
         negRiskEvents.set(event.id, { event, markets: [] });
       }
@@ -183,12 +183,15 @@ export class MarketScanner {
     console.log(`[Scanner] Results: ${negRiskCandidates.length} negrisk, ${candidates.length} black_swan, ${multiOutcomeBundles.length} multi, ${shortLowCandidates.length} short_low, ${breakoutCandidates.length} breakout`);
     console.log(`[Scanner] Skipped: ${stats.skippedExpiring} expiring, ${stats.skippedTooFar} far, ${stats.skippedNumerical} numerical, ${stats.skippedWashRisk} wash, ${stats.skippedOracleRisk} oracle`);
 
+    // Deduplicate cross-stream candidates
+    const dedupedBreakout = this._deduplicateCandidates(shortLowCandidates, breakoutCandidates);
+
     return {
       negRiskCandidates,
       candidates,           // black_swan
       multiOutcomeBundles,  // multi_outcome
       shortLowCandidates,   // short_low
-      breakoutCandidates,   // breakout
+      breakoutCandidates: dedupedBreakout,   // breakout (deduped)
     };
   }
 
@@ -212,6 +215,8 @@ export class MarketScanner {
     const outcomes = [];
 
     for (const market of markets) {
+      if ((Number(market.liquidityNum) || 0) < (this.config.negRiskMinLegLiquidity || 100)) continue;
+
       const prices = this._parsePrices(market.outcomePrices);
       if (!prices || prices.length < 2) continue;
 
@@ -229,6 +234,9 @@ export class MarketScanner {
         liquidity: Number(market.liquidityNum) || 0,
       });
     }
+
+    const maxLegs = this.config.negRiskMaxLegs || 20;
+    if (outcomes.length > maxLegs) return null; // Too many legs = unreliable
 
     // Calculate overround and arbitrage opportunity
     const overround = sumYes - 1.0;  // Positive = sell all YES profitable
@@ -351,8 +359,20 @@ export class MarketScanner {
 
     const categoryWeight = this.config.categoryWeights?.[category] ?? 1.0;
 
-    // Historical base rate for sub-10¢ contracts is ~0.4%
-    const impliedOverpricing = yesPrice - 0.004;
+    // Per-category base rates for sub-10¢ contracts
+    const SHORT_LOW_BASE_RATES = {
+      politics: 0.003,
+      geopolitics: 0.002,
+      economics: 0.003,
+      tech: 0.005,
+      entertainment: 0.008,
+      crypto: 0.010,
+      sports: 0.010,
+      social: 0.008,
+      other: 0.004,
+    };
+    const baseRate = this.config.shortLowBaseRates?.[category] || SHORT_LOW_BASE_RATES[category] || 0.004;
+    const impliedOverpricing = yesPrice - baseRate;
 
     let opportunityScore = 0;
     opportunityScore += impliedOverpricing * 200;  // Higher overpricing = better
@@ -364,7 +384,7 @@ export class MarketScanner {
       yesPrice,
       impliedOverpricing,
       daysToExpiry,
-      description: `YES at ${(yesPrice * 100).toFixed(2)}¢ vs ~0.4% base rate — ${((impliedOverpricing) * 100).toFixed(1)}% overpriced`,
+      description: `YES at ${(yesPrice * 100).toFixed(2)}¢ vs ~${(baseRate * 100).toFixed(1)}% base rate — ${((impliedOverpricing) * 100).toFixed(1)}% overpriced`,
     }];
 
     return this._buildCandidate(market, event, {
@@ -480,6 +500,26 @@ export class MarketScanner {
       bundleScore: Math.round(bundleScore * 10) / 10,
       scannedAt: new Date().toISOString(),
     };
+  }
+
+  // =====================================================
+  // Cross-Stream Deduplication
+  // =====================================================
+
+  /**
+   * Deduplicate candidates across streams.
+   * Priority: negrisk_arb > black_swan > short_low > multi_outcome > breakout
+   * When the same market appears in multiple streams, keep only the highest priority.
+   */
+  _deduplicateCandidates(shortLowCandidates, breakoutCandidates) {
+    const shortLowIds = new Set(shortLowCandidates.map(c => c.marketId));
+    // Remove breakout candidates that already appear in short_low
+    const dedupedBreakout = breakoutCandidates.filter(c => !shortLowIds.has(c.marketId));
+    const removed = breakoutCandidates.length - dedupedBreakout.length;
+    if (removed > 0) {
+      console.log(`[Scanner] Dedup: removed ${removed} breakout candidates already in short_low`);
+    }
+    return dedupedBreakout;
   }
 
   // =====================================================

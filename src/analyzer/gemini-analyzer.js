@@ -387,30 +387,49 @@ export class GeminiAnalyzer {
   // ===== Gemini API Call =====
 
   async _callGemini(prompt, maxTokens = 4096) {
-    const response = await this.ai.models.generateContent({
-      model: this.model,
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      config: {
-        temperature: 0.3,
-        maxOutputTokens: maxTokens,
-        responseMimeType: 'application/json',
-      },
-    });
+    const maxRetries = 3;
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        const response = await this.ai.models.generateContent({
+          model: this.model,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config: {
+            temperature: 0.3,
+            maxOutputTokens: maxTokens,
+            responseMimeType: 'application/json',
+          },
+        });
 
-    const text = response.text?.trim();
-    if (!text) return null;
+        const text = response.text?.trim();
+        if (!text) return null;
 
-    try {
-      return JSON.parse(text);
-    } catch {
-      const stripped = text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
-      try { return JSON.parse(stripped); } catch (e) { /* fallback 1 failed */ }
-      const jsonMatch = stripped.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        try { return JSON.parse(jsonMatch[0]); } catch (e) { /* fallback 2 failed */ }
+        try {
+          return JSON.parse(text);
+        } catch {
+          const stripped = text.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
+          try { return JSON.parse(stripped); } catch (e) { /* fallback 1 failed */ }
+          const jsonMatch = stripped.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            try { return JSON.parse(jsonMatch[0]); } catch (e) { /* fallback 2 failed */ }
+          }
+        }
+        console.error(`[Gemini] Invalid JSON (attempt ${attempt}): ${text.slice(0, 200)}`);
+        // JSON parse failure: retry with fresh call
+        if (attempt < maxRetries) {
+          await sleep(1000 * Math.pow(2, attempt - 1)); // 1s, 2s backoff
+          continue;
+        }
+        return null;
+      } catch (err) {
+        console.error(`[Gemini] API error (attempt ${attempt}/${maxRetries}):`, err.message);
+        if (attempt < maxRetries) {
+          const backoff = 1000 * Math.pow(2, attempt - 1); // 1s, 2s
+          await sleep(backoff);
+        } else {
+          throw err; // Let caller handle final failure
+        }
       }
     }
-    console.error(`[Gemini] Invalid JSON: ${text.slice(0, 200)}`);
     return null;
   }
 }
