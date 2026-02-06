@@ -22,6 +22,7 @@ import { checkExit, checkAllExits, executeExit, EXIT_CONFIG } from './risk/exit-
 import { updateOpenPositionPrices } from './executor/price-updater.js';
 import { Database } from './db/db.js';
 import { startDashboard } from './dashboard/server.js';
+import { ScanMetrics } from './monitoring/metrics.js';
 
 const config = loadConfig();
 
@@ -55,7 +56,7 @@ async function main() {
    * v2: Uses realistic fee model (bid-ask spread, not 5% taker fees)
    *     Includes probability shrinkage and Kelly sizing
    */
-  async function safeOpenTrade(trade) {
+  async function safeOpenTrade(trade, metrics = null) {
     const capital = config.executor.paperCapital || 10000;
     const ourProb = trade.ourProbability || 0.5;
     const marketPrice = trade.entryPrice;
@@ -87,6 +88,7 @@ async function main() {
     
     if (sizing.size === 0) {
       console.log(`[RISK] ⛔ Position rejected: ${sizing.reason}`);
+      if (metrics) metrics.increment('sizing_rejects');
       return null;
     }
     
@@ -100,6 +102,7 @@ async function main() {
     // Run all risk checks
     const check = await canOpenTrade(trade, db, config);
     if (!check.allowed) {
+      if (metrics) metrics.increment('risk_rejects');
       return null;  // Blocked by risk control
     }
     
@@ -121,6 +124,7 @@ async function main() {
     const runId = await db.startScanRun(config.scanner);
     const t0 = Date.now();
     console.log(`\n=== Scan #${scanCount} — ${new Date().toISOString()} ===`);
+    const metrics = new ScanMetrics();
 
     try {
       // 1. Scan all five streams
@@ -148,6 +152,27 @@ async function main() {
       }));
       if (snaps.length) await db.saveSnapshots(snaps);
 
+      // Pre-compute analysis slices (used by streams 1-4)
+      const bsToAnalyze = blackSwanCandidates.slice(0, 5);
+      const moToAnalyze = multiOutcomeBundles.slice(0, 3);
+      const slToAnalyze = shortLowCandidates.slice(0, 10);
+      const breakoutToAnalyze = breakoutCandidates.slice(0, 5);
+
+      // Batch news prefetch: single call covers all streams
+      if (news.isEnabled()) {
+        const allEvents = new Map();
+        for (const c of [...bsToAnalyze, ...moToAnalyze, ...slToAnalyze, ...breakoutToAnalyze]) {
+          const eid = c.eventId;
+          if (eid && !allEvents.has(eid)) {
+            allEvents.set(eid, { eventId: eid, title: c.eventTitle, marketQuestion: c.marketQuestion, category: c.category });
+          }
+        }
+        if (allEvents.size > 0) {
+          await news.enrichBatch(Array.from(allEvents.values()));
+          console.log(`[News] Prefetched ${allEvents.size} unique events`);
+        }
+      }
+
       // Track all opportunities for DB
       const savedOpps = [];
       let newTrades = 0;
@@ -155,6 +180,7 @@ async function main() {
       // ==============================
       // Stream 0: NegRisk Arbitrage (no LLM needed)
       // ==============================
+      metrics.startTimer('negrisk');
       console.log(`\n[Stream 0: NegRisk] ${negRiskCandidates.length} arbitrage opportunities`);
       
       for (const arb of negRiskCandidates.slice(0, 5)) {
@@ -184,18 +210,19 @@ async function main() {
             confidence: 0.95,
             geminiEdge: arb.arbProfit,
             streamType: 'negrisk_arb',
-          });
+          }, metrics);
           if (tradeId) {
             newTrades++;
             console.log(`[Trade] ✅ negrisk/${arb.arbType} ${arb.eventTitle.slice(0, 40)} | profit ${(arb.arbProfit * 100).toFixed(1)}% | $${cost}`);
           }
         }
       }
+      metrics.stopTimer('negrisk');
 
       // ==============================
       // Stream 1: Black Swan (multi-model ensemble)
       // ==============================
-      const bsToAnalyze = blackSwanCandidates.slice(0, 5);
+      metrics.startTimer('black_swan');
       console.log(`\n[Stream 1: Black Swan] Analyzing ${bsToAnalyze.length} candidates with ensemble...`);
 
       // Enrich with news
@@ -252,6 +279,20 @@ async function main() {
           await db.updateEnsembleAnalysis(oppId, r);
         }
 
+        // Log calibration data for each model
+        if (r.rawResults) {
+          for (const [modelKey, modelResult] of Object.entries(r.rawResults)) {
+            if (modelResult?.analysis) {
+              const modelName = modelResult.model || modelKey;
+              const prob = modelResult.analysis.reversal_plausibility || modelResult.analysis.estimatedProbability;
+              if (prob != null) {
+                await db.logCalibration(modelName, r.candidate.marketId, r.candidate.eventId, prob,
+                  r.analysis?.reversal_plausibility || prob, modelResult.analysis.confidence || 0.5, 'black_swan');
+              }
+            }
+          }
+        }
+
         if (r.tradeable) {
           // Risk evaluation
           const risks = evaluateRisk(r, config);
@@ -294,7 +335,7 @@ async function main() {
                 streamType: 'black_swan',
                 oracleRisk: risks.oracleRisk,
                 washRisk: risks.washRisk,
-              });
+              }, metrics);
               if (tradeId) {
                 newTrades++;
                 console.log(`[Trade] 🦢 black_swan/buy_no ${r.candidate.marketQuestion.slice(0, 40)} @ ${(ep*100).toFixed(1)}¢ | edge ${(edge*100).toFixed(1)}% | $${cost.toFixed(0)}`);
@@ -303,11 +344,12 @@ async function main() {
           }
         }
       }
+      metrics.stopTimer('black_swan');
 
       // ==============================
       // Stream 2: Multi-Outcome
       // ==============================
-      const moToAnalyze = multiOutcomeBundles.slice(0, 3);
+      metrics.startTimer('multi_outcome');
       console.log(`\n[Stream 2: Multi-Outcome] Analyzing ${moToAnalyze.length} event bundles...`);
 
       for (const bundle of moToAnalyze) {
@@ -343,11 +385,12 @@ async function main() {
           });
         }
       }
+      metrics.stopTimer('multi_outcome');
 
       // ==============================
       // Stream 3: Short Low
       // ==============================
-      const slToAnalyze = shortLowCandidates.slice(0, 10);
+      metrics.startTimer('short_low');
       console.log(`\n[Stream 3: Short Low] Analyzing ${slToAnalyze.length} candidates...`);
 
       for (const c of slToAnalyze) {
@@ -399,7 +442,7 @@ async function main() {
               streamType: 'short_low',
               oracleRisk: risks.oracleRisk,
               washRisk: risks.washRisk,
-            });
+            }, metrics);
             if (tradeId) {
               newTrades++;
               console.log(`[Trade] 💰 short_low/buy_no ${c.marketQuestion.slice(0, 40)} @ ${(ep*100).toFixed(1)}¢ | overpricing ${(overpricing*100).toFixed(1)}% | $${cost.toFixed(0)}`);
@@ -407,13 +450,14 @@ async function main() {
           }
         }
       }
+      metrics.stopTimer('short_low');
 
       // ==============================
       // Stream 4: Breakout (news-driven)
       // ==============================
       // Only analyze if we have news enrichment
+      metrics.startTimer('breakout');
       if (news.isEnabled()) {
-        const breakoutToAnalyze = breakoutCandidates.slice(0, 5);
         console.log(`\n[Stream 4: Breakout] Checking ${breakoutToAnalyze.length} candidates for news triggers...`);
 
         for (const c of breakoutToAnalyze) {
@@ -427,6 +471,20 @@ async function main() {
           // Use ensemble for high-severity news events
           const result = await ensemble.analyzeWithEnsemble(c, newsData.summary);
           if (!result?.analysis) continue;
+
+          // Log calibration data for breakout ensemble
+          if (result.rawResults) {
+            for (const [modelKey, modelResult] of Object.entries(result.rawResults)) {
+              if (modelResult?.analysis) {
+                const modelName = modelResult.model || modelKey;
+                const prob = modelResult.analysis.estimatedProbability;
+                if (prob != null) {
+                  await db.logCalibration(modelName, c.marketId, c.eventId, prob,
+                    result.analysis?.estimatedProbability || prob, modelResult.analysis.confidence || 0.5, 'breakout');
+                }
+              }
+            }
+          }
 
           const edge = result.analysis.edge || 0;
           if (edge >= (config.analyzer.minEdgeBreakout || 0.15) && result.analysis.recommendation === 'buy_yes') {
@@ -457,7 +515,7 @@ async function main() {
                   streamType: 'breakout',
                   oracleRisk: risks.oracleRisk,
                   washRisk: risks.washRisk,
-                });
+                }, metrics);
                 if (tradeId) {
                   newTrades++;
                   console.log(`[Trade] 🔥 breakout/buy_yes ${c.marketQuestion.slice(0, 40)} @ ${(ep*100).toFixed(1)}¢ | edge ${(edge*100).toFixed(1)}% | $${cost.toFixed(0)}`);
@@ -467,6 +525,7 @@ async function main() {
           }
         }
       }
+      metrics.stopTimer('breakout');
 
       // ==============================
       // Check exits (using new exit-manager)
@@ -487,21 +546,24 @@ async function main() {
       
       if (missingMarketIds.length > 0) {
         console.log(`[Exit] Fetching prices for ${missingMarketIds.length} positions not in scan...`);
-        for (const marketId of missingMarketIds) {
-          try {
+        const priceResults = await Promise.allSettled(
+          missingMarketIds.map(async (marketId) => {
             const market = await scanner.api.getMarket(marketId);
-            if (market) {
-              // outcomePrices is a JSON string, need to parse it
-              const prices = typeof market.outcomePrices === 'string' 
-                ? JSON.parse(market.outcomePrices) 
-                : market.outcomePrices;
-              const yes = parseFloat(prices?.[0] ?? market.bestAsk ?? 0);
-              const no = parseFloat(prices?.[1] ?? market.bestBid ?? 0) || (1 - yes);
-              priceMap[marketId] = { yes, no };
-              console.log(`[Exit] Price for ${marketId}: YES=${(yes*100).toFixed(1)}% NO=${(no*100).toFixed(1)}%`);
-            }
-          } catch (err) {
-            console.error(`[Exit] Failed to fetch price for ${marketId}: ${err.message}`);
+            if (!market) return { marketId, ok: false };
+            const prices = typeof market.outcomePrices === 'string'
+              ? JSON.parse(market.outcomePrices)
+              : market.outcomePrices;
+            const yes = parseFloat(prices?.[0] ?? market.bestAsk ?? 0);
+            const no = parseFloat(prices?.[1] ?? market.bestBid ?? 0) || (1 - yes);
+            return { marketId, yes, no, ok: true };
+          })
+        );
+        for (const result of priceResults) {
+          if (result.status === 'fulfilled' && result.value.ok) {
+            const { marketId, yes, no } = result.value;
+            priceMap[marketId] = { yes, no };
+          } else if (result.status === 'rejected') {
+            console.error(`[Exit] Failed to fetch price: ${result.reason?.message || result.reason}`);
           }
         }
       }
@@ -563,6 +625,12 @@ async function main() {
         console.log(`[Exit] Closed ${exitCount} positions using exit-manager v2`);
       }
 
+      // Record exposure gauges
+      const riskStatus = await getRiskStatus(db, config);
+      metrics.gauge('exposure', riskStatus.exposure);
+      metrics.gauge('positions', riskStatus.positionCount);
+      metrics.gauge('daily_pnl', riskStatus.dailyPnl);
+
       const elapsed = Date.now() - t0;
       await db.completeScanRun(runId, {
         events: blackSwanCandidates.length + shortLowCandidates.length,
@@ -572,11 +640,17 @@ async function main() {
       });
 
       // Update open position prices
-      await updateOpenPositionPrices(db);
+      await updateOpenPositionPrices(db, priceMap);
+
+      // Periodic snapshot pruning (every 12th scan)
+      if (scanCount % 12 === 0) {
+        try { await db.pruneOldSnapshots(7); } catch (e) { console.error('[DB] Prune error:', e.message); }
+      }
 
       const stats = await db.getTradeStats();
       const unrealizedPnl = await db.getTotalUnrealizedPnl();
       console.log(`\n[Done] ${elapsed}ms | +${newTrades} -${exitCount} trades | Open: ${stats.open_trades} | Realized P&L: $${Number(stats.total_pnl).toFixed(2)} | Unrealized: $${unrealizedPnl.toFixed(2)}`);
+      console.log(metrics.summary());
 
     } catch (err) {
       console.error('[Error]', err);

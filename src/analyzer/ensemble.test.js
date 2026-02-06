@@ -194,7 +194,7 @@ describe('Edge Calculation - 边缘计算', () => {
     const reversalPlausibility = 0.40; // 我们认为 NO 有 40% 概率赢
     const noPrice = 0.10; // 市场 NO 价格只有 10%
     const edge = reversalPlausibility - noPrice;
-    
+
     assert.ok(Math.abs(edge - 0.30) < 0.001, `Edge 应约为 30%, 得到 ${edge}`);
     assert.ok(edge > 0, '应有正 edge');
   });
@@ -203,8 +203,53 @@ describe('Edge Calculation - 边缘计算', () => {
     const reversalPlausibility = 0.20;
     const noPrice = 0.30;
     const edge = reversalPlausibility - noPrice;
-    
+
     assert.ok(Math.abs(edge - (-0.10)) < 0.001, `Edge 应约为 -10%, 得到 ${edge}`);
     assert.ok(edge < 0, '应有负 edge（不值得交易）');
+  });
+});
+
+// --- T14: Stream weights tests ---
+
+import { getStreamWeights } from './ensemble.js';
+
+describe('getStreamWeights - 流权重配置', () => {
+  it('should return black_swan specific weights', () => {
+    const w = getStreamWeights('black_swan');
+    assert.equal(w['claude-sonnet'], 0.40, 'Claude should have highest weight for black_swan');
+    assert.equal(w['gemini-flash'], 0.25);
+    assert.equal(w['kimi-k2'], 0.35);
+  });
+
+  it('should return breakout specific weights', () => {
+    const w = getStreamWeights('breakout');
+    assert.equal(w['gemini-flash'], 0.40, 'Gemini should have highest weight for breakout');
+    assert.equal(w['claude-sonnet'], 0.30);
+    assert.equal(w['kimi-k2'], 0.30);
+  });
+
+  it('should return base weights for unknown stream', () => {
+    const w = getStreamWeights('short_low');
+    assert.equal(w['gemini-flash'], 0.30);
+    assert.equal(w['claude-sonnet'], 0.35);
+    assert.equal(w['kimi-k2'], 0.35);
+  });
+
+  it('should allow config overrides', () => {
+    const config = {
+      streamWeights: {
+        black_swan: { 'gemini-flash': 0.50, 'claude-sonnet': 0.25, 'kimi-k2': 0.25 },
+      },
+    };
+    const w = getStreamWeights('black_swan', config);
+    assert.equal(w['gemini-flash'], 0.50, 'Config override should take priority');
+  });
+
+  it('should have weights summing to ~1.0', () => {
+    for (const stream of ['black_swan', 'breakout', 'short_low', 'multi_outcome']) {
+      const w = getStreamWeights(stream);
+      const sum = Object.values(w).reduce((a, b) => a + b, 0);
+      assert.ok(Math.abs(sum - 1.0) < 0.001, `Weights for ${stream} should sum to 1.0, got ${sum}`);
+    }
   });
 });

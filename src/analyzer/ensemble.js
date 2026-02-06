@@ -28,8 +28,8 @@ function calibrate(rawProb, modelType, config) {
 /**
  * Combine multiple model estimates into ensemble probability
  */
-function ensembleProbability(results, config) {
-  const weights = {
+function ensembleProbability(results, config, streamType = null) {
+  const weights = streamType ? getStreamWeights(streamType, config) : {
     'gemini-flash': config.geminiWeight ?? 0.30,
     'claude-sonnet': config.claudeWeight ?? 0.35,
     'kimi-k2': config.kimiWeight ?? 0.35,
@@ -69,8 +69,8 @@ function ensembleProbability(results, config) {
 /**
  * Combine black swan reversal plausibility estimates
  */
-function ensembleReversalPlausibility(results, config) {
-  const weights = {
+function ensembleReversalPlausibility(results, config, streamType = null) {
+  const weights = streamType ? getStreamWeights(streamType, config) : {
     'gemini-flash': config.geminiWeight ?? 0.30,
     'claude-sonnet': config.claudeWeight ?? 0.35,
     'kimi-k2': config.kimiWeight ?? 0.35,
@@ -108,6 +108,37 @@ function shouldEscalate(geminiResult, config) {
   const edge = Math.abs(geminiResult.analysis.edge || 0);
   const threshold = config.minConfidenceForClaude ?? 0.10;
   return edge >= threshold;
+}
+
+/**
+ * Get model weights for a specific trading stream
+ * Different streams benefit from different model strengths:
+ * - Black Swan: Claude has better reasoning about tail events
+ * - Breakout: Gemini has faster/fresher knowledge via grounding
+ */
+function getStreamWeights(streamType, config = {}) {
+  // Per-stream defaults based on model strengths
+  const streamDefaults = {
+    black_swan: { 'gemini-flash': 0.25, 'claude-sonnet': 0.40, 'kimi-k2': 0.35 },
+    breakout:   { 'gemini-flash': 0.40, 'claude-sonnet': 0.30, 'kimi-k2': 0.30 },
+  };
+
+  // Config-driven overrides take highest priority
+  if (config.streamWeights?.[streamType]) {
+    return config.streamWeights[streamType];
+  }
+
+  // Use stream-specific defaults if available
+  if (streamDefaults[streamType]) {
+    return streamDefaults[streamType];
+  }
+
+  // Fallback to base weights
+  return {
+    'gemini-flash': config.geminiWeight ?? 0.30,
+    'claude-sonnet': config.claudeWeight ?? 0.35,
+    'kimi-k2': config.kimiWeight ?? 0.35,
+  };
 }
 
 export class EnsembleAnalyzer {
@@ -317,4 +348,4 @@ export class EnsembleAnalyzer {
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 // Export individual functions for testing
-export { calibrate, ensembleProbability, ensembleReversalPlausibility, shouldEscalate };
+export { calibrate, ensembleProbability, ensembleReversalPlausibility, shouldEscalate, getStreamWeights };

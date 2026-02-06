@@ -122,6 +122,26 @@ export class Database {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_opp_market_unique ON opportunities (market_id);
     `);
 
+    // Model calibration tracking table
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS model_calibration (
+        id              SERIAL PRIMARY KEY,
+        model_name      TEXT NOT NULL,
+        market_id       TEXT NOT NULL,
+        event_id        TEXT,
+        predicted_prob   NUMERIC(8,6),
+        calibrated_prob  NUMERIC(8,6),
+        confidence      NUMERIC(4,3),
+        strategy_type   TEXT,
+        actual_outcome   NUMERIC(8,6),
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        resolved_at     TIMESTAMPTZ
+      );
+      CREATE INDEX IF NOT EXISTS idx_cal_model_date ON model_calibration (model_name, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_cal_market ON model_calibration (market_id);
+      CREATE INDEX IF NOT EXISTS idx_cal_unresolved ON model_calibration (actual_outcome) WHERE actual_outcome IS NULL;
+    `);
+
     console.log('[DB] Tables and indexes ready');
   }
 
@@ -641,6 +661,57 @@ export class Database {
       totalOpportunities: Number(opps.rows[0].total),
       analyzedOpportunities: Number(opps.rows[0].analyzed),
     };
+  }
+
+  /**
+   * Log a model prediction for calibration tracking
+   */
+  async logCalibration(modelName, marketId, eventId, predictedProb, calibratedProb, confidence, strategyType) {
+    try {
+      await this.pool.query(
+        `INSERT INTO model_calibration (model_name, market_id, event_id, predicted_prob, calibrated_prob, confidence, strategy_type)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT DO NOTHING`,
+        [modelName, marketId, eventId, predictedProb, calibratedProb, confidence, strategyType]
+      );
+    } catch (err) {
+      console.error(`[DB] Calibration log error: ${err.message}`);
+    }
+  }
+
+  /**
+   * Update calibration entry with actual outcome
+   */
+  async updateCalibrationOutcome(marketId, actualOutcome) {
+    const { rowCount } = await this.pool.query(
+      `UPDATE model_calibration SET actual_outcome = $1, resolved_at = NOW()
+       WHERE market_id = $2 AND actual_outcome IS NULL`,
+      [actualOutcome, marketId]
+    );
+    return rowCount;
+  }
+
+  /**
+   * Get calibration stats for a model+strategy over N days
+   */
+  async getCalibrationStats(modelName, strategyType = null, days = 30) {
+    const whereClause = strategyType
+      ? 'WHERE model_name = $1 AND strategy_type = $3 AND actual_outcome IS NOT NULL AND created_at > NOW() - make_interval(days => $2)'
+      : 'WHERE model_name = $1 AND actual_outcome IS NOT NULL AND created_at > NOW() - make_interval(days => $2)';
+    const params = strategyType ? [modelName, days, strategyType] : [modelName, days];
+
+    const { rows } = await this.pool.query(`
+      SELECT
+        COUNT(*) as total_predictions,
+        AVG(ABS(predicted_prob - actual_outcome)) as avg_error,
+        AVG(ABS(calibrated_prob - actual_outcome)) as avg_calibrated_error,
+        AVG(confidence) as avg_confidence,
+        CORR(predicted_prob, actual_outcome) as correlation
+      FROM model_calibration
+      ${whereClause}
+    `, params);
+
+    return rows[0];
   }
 
   async close() {
