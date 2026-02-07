@@ -211,28 +211,41 @@ async function main() {
         // Save NegRisk snapshot
         await db.saveNegRiskSnapshot?.(arb);
 
-        // Execute arbitrage trades through risk system
+        // Execute arbitrage trades - NegRisk is RISK-FREE, skip probability shrinkage!
         if (arb.arbProfit >= (config.scanner.negRiskMinOverround || 0.025)) {
           // Position sizing for arbitrage (higher than normal)
           const sizePct = arb.arbProfit >= 0.05 ? 1.0 : arb.arbProfit >= 0.03 ? 0.7 : 0.5;
           const cost = config.executor.maxPositionArb * sizePct;
 
-          // Route through safeOpenTrade so risk checks + DB tracking apply
-          const tradeId = await safeOpenTrade({
-            marketId: arb.marketId || arb.eventId,
+          // Basic risk checks only (no EV/probability checks - arbitrage is guaranteed!)
+          const riskStatus = await getRiskStatus(db, config);
+          if (riskStatus.exposure + cost > riskStatus.maxExposure) {
+            console.log(`[NegRisk] ⛔ Skipped: exposure limit ($${riskStatus.exposure.toFixed(0)} + $${cost} > $${riskStatus.maxExposure})`);
+            continue;
+          }
+
+          // Check for duplicate position
+          const existingTrade = await db.getOpenTradeByMarket(arb.eventId);
+          if (existingTrade) {
+            console.log(`[NegRisk] ⛔ Skipped: already have position on ${arb.eventTitle.slice(0, 30)}`);
+            continue;
+          }
+
+          // Direct DB insert - no shrinkProbability or EV checks needed for arbitrage!
+          const tradeId = await db.openTrade({
+            marketId: arb.eventId,  // NegRisk uses eventId as identifier
             eventId: arb.eventId,
-            category: arb.category,
+            category: 'negrisk',
             eventTitle: arb.eventTitle,
             marketQuestion: `NegRisk ${arb.arbType}: ${arb.eventTitle}`,
             side: 'buy_yes',
             entryPrice: 1 - arb.arbProfit,  // Effective cost per $1 payout
             quantity: cost / (1 - arb.arbProfit),
             cost,
-            ourProbability: 1.0,  // Arbitrage = guaranteed profit
-            confidence: 0.95,
-            geminiEdge: arb.arbProfit,
+            geminiEdge: arb.arbProfit,  // Store arb profit as "edge"
+            geminiConfidence: 0.99,  // Arbitrage is near-certain
             streamType: 'negrisk_arb',
-          }, metrics);
+          });
           if (tradeId) {
             newTrades++;
             console.log(`[Trade] ✅ negrisk/${arb.arbType} ${arb.eventTitle.slice(0, 40)} | profit ${(arb.arbProfit * 100).toFixed(1)}% | $${cost}`);

@@ -416,6 +416,14 @@ export class Database {
     return rows;
   }
 
+  async getOpenTradeByMarket(marketId) {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM paper_trades WHERE market_id = $1 AND status = 'open' LIMIT 1`,
+      [marketId]
+    );
+    return rows[0] || null;
+  }
+
   async getAllTrades(limit = 100) {
     const { rows } = await this.pool.query(
       `SELECT * FROM paper_trades ORDER BY opened_at DESC LIMIT $1`, [limit]

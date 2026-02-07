@@ -85,7 +85,13 @@ export function getEffectiveCapital(nav, highWaterMark, initialCapital) {
  * @returns {number} Adjusted probability
  */
 export function shrinkProbability(aiProbability, marketPrice, alpha = DEFAULT_LIMITS.shrinkageAlpha, side = 'buy_yes') {
-  const adjusted = alpha * aiProbability + (1 - alpha) * marketPrice;
+  // For buy_no (Short Low), use minimal shrinkage
+  // Rationale: AI estimates P(NO) ≈ 99.6% for low-price YES contracts
+  // This is reasonable - we're betting on "nothing happens"
+  // Aggressive shrinkage destroys the edge unfairly
+  const effectiveAlpha = side === 'buy_no' ? 0.75 : alpha;  // 75% AI weight for buy_no vs 45% for buy_yes
+  
+  const adjusted = effectiveAlpha * aiProbability + (1 - effectiveAlpha) * marketPrice;
   
   // Additional discount for high YES probabilities (>70%)
   // But NOT for buy_no (Short Low) - high P(NO) is expected and reasonable
