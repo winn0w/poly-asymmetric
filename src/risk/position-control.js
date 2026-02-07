@@ -345,9 +345,10 @@ export async function canOpenTrade(trade, db, config) {
     reasons.push(`日亏损熔断: $${metrics.dailyRealizedPnl.toFixed(0)} < -$${(capital * limits.dailyLossLimitPct).toFixed(0)}`);
   }
 
-  // 9. Check minimum EV
-  if (trade.ev !== undefined && trade.ev < limits.minEV) {
-    reasons.push(`EV过低: ${(trade.ev * 100).toFixed(1)}% < ${(limits.minEV * 100).toFixed(0)}%`);
+  // 9. Check minimum EV (use stream-specific thresholds)
+  const thresholds = STREAM_THRESHOLDS[trade.streamType] || STREAM_THRESHOLDS.standard || { minEV: limits.minEV };
+  if (trade.ev !== undefined && trade.ev < thresholds.minEV) {
+    reasons.push(`EV过低: ${(trade.ev * 100).toFixed(1)}% < ${(thresholds.minEV * 100).toFixed(1)}% (${trade.streamType})`);
   }
 
   // 10. Check minimum confidence
