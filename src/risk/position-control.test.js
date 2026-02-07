@@ -12,30 +12,34 @@ import {
   calculatePositionSize,
   getEffectiveCapital,
 } from './position-control.js';
+import positionControl from './position-control.js';
+const { STREAM_THRESHOLDS } = positionControl;
 
 describe('shrinkProbability', () => {
   it('should blend AI probability with market price', () => {
-    // alpha=0.45 means 45% AI + 55% market
-    const result = shrinkProbability(0.80, 0.60, 0.45, 'buy_no');
-    // 0.45 * 0.80 + 0.55 * 0.60 = 0.36 + 0.33 = 0.69
-    assert.ok(Math.abs(result - 0.69) < 0.01, `Expected ~0.69, got ${result}`);
+    // For buy_yes: alpha=0.45 means 45% AI + 55% market
+    const result = shrinkProbability(0.80, 0.60, 0.45, 'buy_yes');
+    // 0.45 * 0.80 + 0.55 * 0.60 = 0.36 + 0.33 = 0.69 (no haircut since aiProb=0.80 > 0.70 → 0.69 * 0.90 = 0.621)
+    const expected = (0.45 * 0.80 + 0.55 * 0.60) * 0.90; // haircut applies since aiProb > 0.70
+    assert.ok(Math.abs(result - expected) < 0.01, `Expected ~${expected.toFixed(3)}, got ${result}`);
   });
 
   it('should apply 10% haircut for high YES probabilities', () => {
     // For buy_yes with aiProb > 0.70, apply additional 10% discount
+    // buy_yes: effectiveAlpha=0.45 → 0.45*0.90 + 0.55*0.70 = 0.405 + 0.385 = 0.79 → *0.90 = 0.711
     const withHaircut = shrinkProbability(0.90, 0.70, 0.45, 'buy_yes');
+    // buy_no: effectiveAlpha=0.75 → 0.75*0.90 + 0.25*0.70 = 0.675 + 0.175 = 0.85 (no haircut)
     const withoutHaircut = shrinkProbability(0.90, 0.70, 0.45, 'buy_no');
-    
-    // buy_yes should be lower due to haircut
+
+    // buy_yes should be lower due to haircut + lower alpha
     assert.ok(withHaircut < withoutHaircut, 'buy_yes should have haircut applied');
-    assert.ok(Math.abs(withHaircut - withoutHaircut * 0.90) < 0.01, 'Haircut should be 10%');
   });
 
   it('should NOT apply haircut for buy_no (Short Low strategy)', () => {
-    // buy_no should not get haircut even with high probability
+    // buy_no uses effectiveAlpha=0.75 (more AI weight), no haircut
     const result = shrinkProbability(0.95, 0.90, 0.45, 'buy_no');
-    const expected = 0.45 * 0.95 + 0.55 * 0.90; // 0.4275 + 0.495 = 0.9225
-    assert.ok(Math.abs(result - expected) < 0.01, `Expected ${expected}, got ${result}`);
+    const expected = 0.75 * 0.95 + 0.25 * 0.90; // 0.7125 + 0.225 = 0.9375
+    assert.ok(Math.abs(result - expected) < 0.01, `Expected ${expected.toFixed(4)}, got ${result}`);
   });
 
   it('should return value between 0 and 1', () => {
@@ -236,30 +240,130 @@ describe('getEffectiveCapital', () => {
   });
 });
 
-describe('calculatePositionSize — min position size', () => {
-  it('should reject positions below $25 minimum', () => {
+describe('calculatePositionSize — min position size (percentage-based)', () => {
+  it('should reject positions below 0.25% of capital minimum', () => {
     // Very small capital → tiny positions → should be rejected
-    const result = calculatePositionSize(0.70, 0.50, 0.60, 1000, 'standard');
-    // On $1000 capital, LOW tier max is 0.5% = $5, which is below $25 min
-    if (result.size > 0 && result.size < 25) {
-      assert.fail(`Size $${result.size} should have been rejected (below $25 min)`);
+    // On $500 capital: LOW tier max = 1% = $5, minPositionSize = 0.25% of $500 = $1.25
+    // Need edge that barely passes but Kelly gives tiny size
+    const result = calculatePositionSize(0.57, 0.50, 0.55, 200, 'standard');
+    // On $200 capital: LOW tier max = 1% = $2, min = 0.25% = $0.50
+    // Kelly on small edge will produce very small size
+    const minPct = 0.0025;
+    const minSize = minPct * 200;
+    if (result.size > 0) {
+      assert.ok(result.size >= minSize,
+        `Size $${result.size} should be >= min $${minSize} (0.25% of capital)`);
     }
-    // Either size === 0 with rejection, or size >= 25
-    assert.ok(result.size === 0 || result.size >= 25,
-      `Size should be 0 (rejected) or >= 25, got ${result.size}`);
   });
 
-  it('should accept positions above $25 minimum', () => {
+  it('should accept positions above 0.25% of capital minimum', () => {
     // Normal capital → normal positions → should pass
-    const result = calculatePositionSize(0.90, 0.50, 0.85, 10000, 'black_swan');
-    assert.ok(result.size >= 25, `Size $${result.size} should be above $25 minimum`);
+    const capital = 10000;
+    const result = calculatePositionSize(0.90, 0.50, 0.85, capital, 'black_swan');
+    const minSize = 0.0025 * capital; // $25
+    assert.ok(result.size >= minSize, `Size $${result.size} should be above $${minSize} minimum`);
     assert.notEqual(result.tier, 'REJECTED');
   });
 
-  it('should include minimum in rejection reason', () => {
-    const result = calculatePositionSize(0.70, 0.50, 0.60, 500, 'standard');
+  it('should include percentage in rejection reason', () => {
+    // Use tiny capital so positions fall below min
+    const result = calculatePositionSize(0.57, 0.50, 0.55, 100, 'standard');
     if (result.size === 0 && result.reason.includes('too small')) {
-      assert.ok(result.reason.includes('$25'), `Reason should mention $25 minimum: ${result.reason}`);
+      assert.ok(result.reason.includes('% of capital'), `Reason should mention percentage: ${result.reason}`);
+    }
+  });
+});
+
+describe('STREAM_THRESHOLDS lookup', () => {
+  it('should have thresholds for all five streams', () => {
+    const streams = ['negrisk_arb', 'short_low', 'black_swan', 'multi_outcome', 'breakout'];
+    for (const s of streams) {
+      assert.ok(STREAM_THRESHOLDS[s], `Missing thresholds for ${s}`);
+      assert.ok(typeof STREAM_THRESHOLDS[s].minEV === 'number', `${s} should have minEV`);
+      assert.ok(typeof STREAM_THRESHOLDS[s].minEdge === 'number', `${s} should have minEdge`);
+    }
+  });
+
+  it('should have standard as fallback', () => {
+    assert.ok(STREAM_THRESHOLDS.standard, 'standard thresholds should exist');
+    assert.equal(STREAM_THRESHOLDS.standard.minEV, 0.03);
+    assert.equal(STREAM_THRESHOLDS.standard.minEdge, 0.05);
+  });
+
+  it('should have relaxed thresholds for negrisk_arb', () => {
+    assert.ok(STREAM_THRESHOLDS.negrisk_arb.minEV < STREAM_THRESHOLDS.standard.minEV,
+      'NegRisk minEV should be below standard');
+    assert.ok(STREAM_THRESHOLDS.negrisk_arb.minEdge < STREAM_THRESHOLDS.standard.minEdge,
+      'NegRisk minEdge should be below standard');
+  });
+
+  it('should have relaxed thresholds for short_low', () => {
+    assert.ok(STREAM_THRESHOLDS.short_low.minEV < STREAM_THRESHOLDS.standard.minEV,
+      'Short Low minEV should be below standard');
+    assert.ok(STREAM_THRESHOLDS.short_low.minEdge < STREAM_THRESHOLDS.standard.minEdge,
+      'Short Low minEdge should be below standard');
+  });
+
+  it('should apply stream-specific thresholds in calculatePositionSize', () => {
+    const capital = 10000;
+    // Use thresholds that would fail standard but pass short_low
+    // short_low: minEV=0.01, minEdge=0.02
+    // standard:  minEV=0.03, minEdge=0.05
+    // P(NO)=97.5% (shrunk from 99% buy_no), NO_price=93c
+    // edge = 0.975 - 0.93 = 0.045, EV ~= 2.7%
+    // This should PASS short_low (edge 4.5% > 2%, EV 2.7% > 1%)
+    // but FAIL standard (edge 4.5% < 5%)
+    const shortLow = calculatePositionSize(0.99, 0.93, 0.60, capital, 'short_low', 'buy_no');
+    const standard = calculatePositionSize(0.99, 0.93, 0.60, capital, 'standard', 'buy_no');
+    assert.notEqual(shortLow.tier, 'REJECTED', `Short Low should pass: ${shortLow.reason}`);
+    assert.equal(standard.tier, 'REJECTED', `Standard should reject: ${standard.reason}`);
+  });
+});
+
+describe('Short Low edge=4.5% passes with new thresholds', () => {
+  it('should accept Short Low trade with edge=4.5% and EV=2.7%', () => {
+    const capital = 10000;
+    // Simulate: P(NO)=99%, NO_price=93c
+    // After shrinkage (buy_no, alpha=0.75): shrunk = 0.75*0.99 + 0.25*0.93 = 0.9750
+    // Edge = 0.975 - 0.93 = 0.045 (4.5%)
+    // EV calculation with spread: positive
+    const result = calculatePositionSize(0.99, 0.93, 0.60, capital, 'short_low', 'buy_no');
+    assert.notEqual(result.tier, 'REJECTED', `Should not reject Short Low with 4.5% edge: ${result.reason}`);
+    assert.ok(result.size > 0, `Position size should be positive, got ${result.size}`);
+    assert.ok(result.edge >= 0.02, `Edge ${result.edge} should be >= 2% short_low threshold`);
+  });
+
+  it('should still reject Short Low with very thin edge below 2%', () => {
+    const capital = 10000;
+    // P(NO)=96%, NO_price=95c → after shrinkage: ~0.75*0.96+0.25*0.95=0.9575
+    // Edge = 0.9575 - 0.95 = 0.0075 (0.75%) < 2% threshold
+    const result = calculatePositionSize(0.96, 0.95, 0.60, capital, 'short_low', 'buy_no');
+    assert.equal(result.tier, 'REJECTED', `Should reject with edge < 2%`);
+  });
+});
+
+describe('Tier caps — new values', () => {
+  const capital = 10000;
+
+  it('HIGH tier caps at 3% ($300)', () => {
+    const result = calculatePositionSize(0.95, 0.50, 0.85, capital, 'standard', 'buy_no');
+    assert.equal(result.tier, 'HIGH');
+    assert.ok(result.size <= capital * 0.03, `HIGH cap is 3%, got $${result.size}`);
+    assert.ok(result.size > capital * 0.02, `HIGH should exceed old 2% cap if Kelly permits`);
+  });
+
+  it('STANDARD tier caps at 2% ($200)', () => {
+    // Need evPct in [5%, 12%) and confidence in [55%, 65%)
+    const result = calculatePositionSize(0.75, 0.55, 0.60, capital, 'standard', 'buy_no');
+    if (result.tier === 'STANDARD') {
+      assert.ok(result.size <= capital * 0.02, `STANDARD cap is 2%, got $${result.size}`);
+    }
+  });
+
+  it('LOW tier caps at 1% ($100)', () => {
+    const result = calculatePositionSize(0.65, 0.55, 0.52, capital, 'standard', 'buy_no');
+    if (result.tier === 'LOW') {
+      assert.ok(result.size <= capital * 0.01, `LOW cap is 1%, got $${result.size}`);
     }
   });
 });

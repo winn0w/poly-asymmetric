@@ -129,18 +129,18 @@ export const CONFIG = {
     paperCapital: 10000,                    // $10,000 paper trading capital
 
     // Position sizing by stream
-    maxPositionArb: 500,                    // NegRisk arbitrage (no prediction risk)
-    maxPositionPredict: 200,                // Prediction-based trades
+    maxPositionArbPct: 0.05,                // 5% of capital — NegRisk arbitrage (no prediction risk)
+    maxPositionPredictPct: 0.03,            // 3% of capital — Prediction-based trades
 
     // Portfolio limits
-    maxTotalExposure: 5000,                 // $5000 total (50% of capital)
-    maxCategoryExposure: 1500,              // $1500 max per category
+    maxTotalExposurePct: 0.50,              // 50% of capital
+    maxCategoryExposurePct: 0.15,           // 15% of capital per category
     maxOpenPositions: 20,                   // 20 max (was 25)
     maxEventPositions: 3,                   // Max 3 positions per event
-    maxEventExposure: 500,                  // Max $500 per event
+    maxEventExposurePct: 0.05,              // 5% of capital per event
 
     // Minimum position size
-    minPositionSize: 25,                    // $25 min (below this, skip the trade)
+    minPositionSizePct: 0.0025,             // 0.25% of capital min (below this, skip the trade)
 
     // Slippage
     maxSlippage: 0.05,                      // 5% max acceptable slippage

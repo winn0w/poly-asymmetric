@@ -43,15 +43,15 @@ export const EXIT_CONFIG = {
 
   // === 时间退出配置 ===
   time: {
-    maxHoldHours: 168,              // 最长持仓 7 天
+    maxHoldHours: 336,              // 最长持仓 14 天
     resolutionBufferHours: 48,      // 解决前 48 小时退出
     sportsExitBeforeStartHours: 2,  // 体育赛事开始前 2 小时
     maxHoldByStrategy: {
-      negrisk_arb: 24,              // 套利最多 24 小时
-      breakout: 4,                  // 突破最多 4 小时
-      black_swan: 168,              // 黑天鹅可以长持
-      short_low: 72,                // 做空低价 3 天
-      multi_outcome: 72,
+      negrisk_arb: 72,              // 套利最多 72 小时 (arb is risk-free)
+      breakout: 24,                 // 突破最多 24 小时 (news needs time)
+      black_swan: 336,              // 黑天鹅 14 天 (long-tail events)
+      short_low: 168,               // 做空低价 7 天 (theta decay)
+      multi_outcome: 168,           // 多结果 7 天
     }
   },
 

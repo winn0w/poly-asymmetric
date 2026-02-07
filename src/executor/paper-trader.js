@@ -29,7 +29,9 @@ export class PaperTrader {
     for (const opp of tradeable) {
       if (openMarketIds.has(opp.candidate.marketId)) continue;
       if (openTrades.length + newTrades.length >= this.config.maxPositionsOpen) break;
-      if (currentExposure >= this.config.maxTotalExposure) break;
+      const capital = this.config.paperCapital || 10000;
+      const maxExposure = capital * (this.config.maxTotalExposurePct || 0.50);
+      if (currentExposure >= maxExposure) break;
 
       const positionSize = this._calculatePositionSize(opp);
       if (positionSize <= 0) continue;

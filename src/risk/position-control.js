@@ -17,7 +17,7 @@ const DEFAULT_LIMITS = {
   maxStrategyPct: 0.25,      // 25% per strategy - NO EXCEPTIONS
   maxPositions: 20,          // Total open positions (was 25)
   maxEventPositions: 3,      // Max positions per event
-  maxEventExposure: 500,     // Max $500 per event
+  maxEventExposurePct: 0.05,  // 5% of capital per event
   maxCategoryExposurePct: 0.15, // 15% per category ($1,500 on $10k)
   minEV: 0.03,               // 3% minimum EV after spread
   minConfidence: 0.50,       // 50% minimum confidence
@@ -28,17 +28,27 @@ const DEFAULT_LIMITS = {
   kellyFraction: 0.25,       // Quarter-Kelly (conservative)
   shrinkageAlpha: 0.45,      // Shrinkage toward market price
   dailyLossLimitPct: 0.05,   // 5% daily loss circuit breaker
-  minPositionSize: 25,       // $25 minimum position (below this, skip)
+  minPositionSizePct: 0.0025, // 0.25% of capital minimum position
 };
 
 // Stream-specific limits (all must respect 25% cap)
 const STREAM_LIMITS = {
   negrisk_arb:   { maxPositions: 8,  maxExposurePct: 0.25, kellyFraction: 0.50 },
-  black_swan:    { maxPositions: 8,  maxExposurePct: 0.25, kellyFraction: 0.15 },
+  black_swan:    { maxPositions: 8,  maxExposurePct: 0.25, kellyFraction: 0.25 },
   short_low:     { maxPositions: 5,  maxExposurePct: 0.10, kellyFraction: 0.25 },
   multi_outcome: { maxPositions: 4,  maxExposurePct: 0.15, kellyFraction: 0.25 },
   breakout:      { maxPositions: 3,  maxExposurePct: 0.10, kellyFraction: 0.20 },
   standard:      { maxPositions: 5,  maxExposurePct: 0.10, kellyFraction: 0.25 },
+};
+
+// Stream-specific EV/edge thresholds (replaces unified minEV + hardcoded edge check)
+const STREAM_THRESHOLDS = {
+  negrisk_arb:   { minEV: 0.005, minEdge: 0.01 },  // Arb = guaranteed, minimal thresholds
+  short_low:     { minEV: 0.01,  minEdge: 0.02 },   // Thin-margin by design
+  black_swan:    { minEV: 0.03,  minEdge: 0.05 },   // Keep current
+  multi_outcome: { minEV: 0.03,  minEdge: 0.04 },   // Slightly relaxed
+  breakout:      { minEV: 0.03,  minEdge: 0.05 },   // Keep current
+  standard:      { minEV: 0.03,  minEdge: 0.05 },   // Keep current
 };
 
 /**
@@ -189,15 +199,16 @@ export function calculatePositionSize(ourProbability, marketPrice, confidence, c
   // Calculate EV
   const { evPct, edge } = calculateEV(adjustedProb, marketPrice);
   
-  // Below thresholds = no trade
-  if (evPct < limits.minEV) {
-    return { size: 0, tier: 'REJECTED', kelly: 0, reason: `EV ${(evPct*100).toFixed(1)}% < ${(limits.minEV*100)}%` };
+  // Below thresholds = no trade (stream-specific EV/edge thresholds)
+  const thresholds = STREAM_THRESHOLDS[streamType] || STREAM_THRESHOLDS.standard;
+  if (evPct < thresholds.minEV) {
+    return { size: 0, tier: 'REJECTED', kelly: 0, reason: `EV ${(evPct*100).toFixed(1)}% < ${(thresholds.minEV*100)}% (${streamType})` };
   }
   if (confidence < limits.minConfidence) {
     return { size: 0, tier: 'REJECTED', kelly: 0, reason: `Confidence ${(confidence*100).toFixed(0)}% < ${(limits.minConfidence*100)}%` };
   }
-  if (edge < 0.05) {
-    return { size: 0, tier: 'REJECTED', kelly: 0, reason: `Edge ${(edge*100).toFixed(1)}% < 5%` };
+  if (edge < thresholds.minEdge) {
+    return { size: 0, tier: 'REJECTED', kelly: 0, reason: `Edge ${(edge*100).toFixed(1)}% < ${(thresholds.minEdge*100)}% (${streamType})` };
   }
   
   // Calculate Kelly size
@@ -206,15 +217,15 @@ export function calculatePositionSize(ourProbability, marketPrice, confidence, c
   
   // Determine tier and cap
   let tier, maxPct;
-  if (evPct >= 0.15 && confidence >= 0.70) {
+  if (evPct >= 0.12 && confidence >= 0.65) {
     tier = 'HIGH';
-    maxPct = 0.02;  // 2% max
-  } else if (evPct >= 0.08 && confidence >= 0.60) {
+    maxPct = 0.03;  // 3% max ($300 on $10k)
+  } else if (evPct >= 0.05 && confidence >= 0.55) {
     tier = 'STANDARD';
-    maxPct = 0.01;  // 1% max
+    maxPct = 0.02;  // 2% max ($200 on $10k)
   } else {
     tier = 'LOW';
-    maxPct = 0.005; // 0.5% max
+    maxPct = 0.01;  // 1% max ($100 on $10k)
   }
   
   // Final size is minimum of Kelly and tier cap
@@ -222,14 +233,14 @@ export function calculatePositionSize(ourProbability, marketPrice, confidence, c
   const capSize = maxPct * capital;
   const finalSize = Math.min(kellySizeValue, capSize);
 
-  // Minimum position size check
-  const minSize = limits.minPositionSize;
+  // Minimum position size check (percentage-based)
+  const minSize = (limits.minPositionSizePct || 0.0025) * capital;
   if (finalSize < minSize) {
     return {
       size: 0,
       tier: 'REJECTED',
       kelly: kellyBet,
-      reason: `Position too small: $${finalSize.toFixed(0)} < $${minSize} minimum`,
+      reason: `Position too small: $${finalSize.toFixed(0)} < $${minSize.toFixed(0)} minimum (${((limits.minPositionSizePct || 0.0025)*100).toFixed(2)}% of capital)`,
       adjustedProb,
       evPct,
       edge,
@@ -257,23 +268,22 @@ export function calculatePositionSize(ourProbability, marketPrice, confidence, c
 export async function canOpenTrade(trade, db, config) {
   const initialCapital = config.executor?.paperCapital || 10000;
   const capital = config.executor?.effectiveCapital || initialCapital;
-  const capitalRatio = capital / initialCapital;
-  // Wire executor config values to DEFAULT_LIMITS keys, scaling dollar limits by capital ratio
+  // Wire executor config percentage overrides to DEFAULT_LIMITS
   const executorOverrides = {};
-  if (config.executor?.maxTotalExposure) {
-    executorOverrides.maxExposurePct = (config.executor.maxTotalExposure * capitalRatio) / capital;
+  if (config.executor?.maxTotalExposurePct) {
+    executorOverrides.maxExposurePct = config.executor.maxTotalExposurePct;
   }
   if (config.executor?.maxOpenPositions) {
     executorOverrides.maxPositions = config.executor.maxOpenPositions;
   }
-  if (config.executor?.maxCategoryExposure) {
-    executorOverrides.maxCategoryExposurePct = (config.executor.maxCategoryExposure * capitalRatio) / capital;
+  if (config.executor?.maxCategoryExposurePct) {
+    executorOverrides.maxCategoryExposurePct = config.executor.maxCategoryExposurePct;
   }
   if (config.executor?.maxEventPositions) {
     executorOverrides.maxEventPositions = config.executor.maxEventPositions;
   }
-  if (config.executor?.maxEventExposure) {
-    executorOverrides.maxEventExposure = config.executor.maxEventExposure * capitalRatio;
+  if (config.executor?.maxEventExposurePct) {
+    executorOverrides.maxEventExposurePct = config.executor.maxEventExposurePct;
   }
   const limits = { ...DEFAULT_LIMITS, ...executorOverrides };
   const streamLimits = STREAM_LIMITS[trade.streamType] || STREAM_LIMITS.standard;
@@ -317,8 +327,9 @@ export async function canOpenTrade(trade, db, config) {
   if (trade.eventId && metrics.eventPositionCount >= limits.maxEventPositions) {
     reasons.push(`事件集中度超限: ${metrics.eventPositionCount} >= ${limits.maxEventPositions} positions on event`);
   }
-  if (trade.eventId && metrics.eventExposure + trade.cost > limits.maxEventExposure) {
-    reasons.push(`事件敞口超限: event $${(metrics.eventExposure + trade.cost).toFixed(0)} > $${limits.maxEventExposure}`);
+  const maxEventExposure = capital * (limits.maxEventExposurePct || 0.05);
+  if (trade.eventId && metrics.eventExposure + trade.cost > maxEventExposure) {
+    reasons.push(`事件敞口超限: event $${(metrics.eventExposure + trade.cost).toFixed(0)} > $${maxEventExposure.toFixed(0)} (${((limits.maxEventExposurePct || 0.05)*100).toFixed(0)}%)`);
   }
 
   // 7. Check category concentration
@@ -373,8 +384,8 @@ export async function canOpenTrade(trade, db, config) {
 export async function getRiskStatus(db, config) {
   const capital = config.executor?.paperCapital || 10000;
   const executorOverrides = {};
-  if (config.executor?.maxTotalExposure) {
-    executorOverrides.maxExposurePct = config.executor.maxTotalExposure / capital;
+  if (config.executor?.maxTotalExposurePct) {
+    executorOverrides.maxExposurePct = config.executor.maxTotalExposurePct;
   }
   if (config.executor?.maxOpenPositions) {
     executorOverrides.maxPositions = config.executor.maxOpenPositions;
@@ -412,4 +423,5 @@ export default {
   getRiskStatus,
   DEFAULT_LIMITS,
   STREAM_LIMITS,
+  STREAM_THRESHOLDS,
 };

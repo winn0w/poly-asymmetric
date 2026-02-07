@@ -228,13 +228,13 @@ describe('canOpenTrade', () => {
   it('should respect config overrides for executor limits', async () => {
     const db = createMockDb({ totalExposure: 2500 });
     const trade = baseTrade({ cost: 100 });
-    // Override maxTotalExposure to $2000 (20% of capital)
+    // Override maxTotalExposurePct to 20% → $2000 on $10k capital
     const config = {
-      executor: { paperCapital: 10000, maxTotalExposure: 2000 },
+      executor: { paperCapital: 10000, maxTotalExposurePct: 0.20 },
     };
     const result = await canOpenTrade(trade, db, config);
     assert.equal(result.allowed, false);
-    // 2500 + 100 = 2600 > 2000
+    // 2500 + 100 = 2600 > 2000 (20% of 10000)
   });
 
   it('should pass getRiskMetrics the correct arguments', async () => {
@@ -271,34 +271,34 @@ describe('calculatePositionSize tiers', () => {
   const capital = 10000;
 
   it('should return HIGH tier for high EV + high confidence', () => {
-    // Need adjusted prob with high EV (>= 15%) and confidence >= 70%
+    // Need adjusted prob with high EV (>= 12%) and confidence >= 65%
     // ourProb=0.95, market=0.50 => big edge, buy_no avoids haircut
     const result = calculatePositionSize(0.95, 0.50, 0.85, capital, 'standard', 'buy_no');
     assert.equal(result.tier, 'HIGH');
     assert.ok(result.size > 0);
-    // HIGH tier caps at 2% of capital = $200
-    assert.ok(result.size <= capital * 0.02, `HIGH tier should cap at 2% ($200), got $${result.size}`);
+    // HIGH tier caps at 3% of capital = $300
+    assert.ok(result.size <= capital * 0.03, `HIGH tier should cap at 3% ($300), got $${result.size}`);
   });
 
   it('should return STANDARD tier for medium EV + medium confidence', () => {
-    // Need evPct >= 8% and confidence >= 60% but below HIGH thresholds
+    // Need evPct >= 5% and confidence >= 55% but below HIGH thresholds (evPct < 12% or conf < 65%)
     // ourProb=0.80, market=0.55 => moderate edge
-    const result = calculatePositionSize(0.80, 0.55, 0.65, capital, 'standard', 'buy_no');
+    const result = calculatePositionSize(0.80, 0.55, 0.60, capital, 'standard', 'buy_no');
     // Verify it's not REJECTED
     assert.notEqual(result.tier, 'REJECTED', `Should not reject: ${result.reason}`);
-    // If tier is STANDARD, verify cap
+    // If tier is STANDARD, verify cap at 2% ($200)
     if (result.tier === 'STANDARD') {
-      assert.ok(result.size <= capital * 0.01, `STANDARD tier should cap at 1% ($100), got $${result.size}`);
+      assert.ok(result.size <= capital * 0.02, `STANDARD tier should cap at 2% ($200), got $${result.size}`);
     }
   });
 
   it('should return LOW tier for lower EV trades', () => {
-    // Edge case: enough EV to pass minEV but below STANDARD thresholds
-    // ourProb=0.75, market=0.55, buy_no to avoid haircut
-    const result = calculatePositionSize(0.75, 0.55, 0.55, capital, 'standard', 'buy_no');
+    // Edge case: enough EV to pass minEV but below STANDARD thresholds (evPct < 5% or conf < 55%)
+    // ourProb=0.65, market=0.55, buy_no to avoid haircut, conf=0.52 to stay below STANDARD
+    const result = calculatePositionSize(0.65, 0.55, 0.52, capital, 'standard', 'buy_no');
     if (result.tier !== 'REJECTED') {
       assert.equal(result.tier, 'LOW');
-      assert.ok(result.size <= capital * 0.005, `LOW tier should cap at 0.5% ($50), got $${result.size}`);
+      assert.ok(result.size <= capital * 0.01, `LOW tier should cap at 1% ($100), got $${result.size}`);
     }
   });
 

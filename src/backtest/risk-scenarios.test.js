@@ -312,7 +312,7 @@ describe('Concentration limit enforcement', () => {
       `Trades for same event should be <= 3, got ${results.tradeCount}`);
   });
 
-  it('should enforce maxEventExposure ($500) for same event', async () => {
+  it('should enforce maxEventExposure (5% of capital) for same event', async () => {
     const engine = new BacktestEngine({ initialCapital: 10000 });
 
     const allMarkets = {};
@@ -338,16 +338,16 @@ describe('Concentration limit enforcement', () => {
 
     const results = await engine.run();
 
-    // Even if 3 trades are allowed by position count, total event exposure should be <= $500
+    // Even if 3 trades are allowed by position count, total event exposure should be <= 5% ($500 on $10k)
     // With quarter-Kelly sizing, actual sizes will be much smaller than $300 per trade,
     // so this mostly validates the canOpenTrade check on eventExposure
-    // The combined cost of all opened trades should stay within $500
+    // The combined cost of all opened trades should stay within 5% of capital ($500)
     // Verify through equity — initial capital minus cash should reflect bounded exposure
     const equityAfterOpen = results.equityCurve[1]; // After first snapshot processes signals
     const exposureEstimate = 10000 - equityAfterOpen;
-    // Exposure estimate may be off due to MTM, but should not exceed $500 by much
+    // Exposure estimate may be off due to MTM, but should not exceed 5% by much
     assert.ok(exposureEstimate < 600,
-      `Event exposure should be bounded near $500, estimated exposure: $${exposureEstimate.toFixed(2)}`);
+      `Event exposure should be bounded near 5% ($500), estimated exposure: $${exposureEstimate.toFixed(2)}`);
   });
 });
 

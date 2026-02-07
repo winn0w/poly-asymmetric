@@ -137,13 +137,16 @@ async function main() {
     console.log(`\n=== Scan #${scanCount} — ${new Date().toISOString()} ===`);
     const metrics = new ScanMetrics();
 
-    // Log NAV at scan start
+    // Log NAV at scan start and compute effective capital for all streams
     const initialCapital = config.executor.paperCapital || 10000;
+    let scanEffectiveCapital = initialCapital; // fallback
     try {
       const navData = await db.getNetAssetValue(initialCapital);
+      const { effectiveCapital: ec } = getEffectiveCapital(navData.nav, navData.highWaterMark, initialCapital);
+      scanEffectiveCapital = ec;
       const pctChange = ((navData.nav - initialCapital) / initialCapital * 100).toFixed(1);
       const sign = navData.nav >= initialCapital ? '+' : '';
-      console.log(`[NAV] $${navData.nav.toLocaleString('en-US', { maximumFractionDigits: 0 })} (initial: $${initialCapital.toLocaleString('en-US')}, ${sign}${pctChange}%)`);
+      console.log(`[NAV] $${navData.nav.toLocaleString('en-US', { maximumFractionDigits: 0 })} (initial: $${initialCapital.toLocaleString('en-US')}, ${sign}${pctChange}%) | Effective: $${ec.toFixed(0)}`);
     } catch (e) {
       console.error('[NAV] Error fetching NAV:', e.message);
     }
@@ -175,10 +178,10 @@ async function main() {
       if (snaps.length) await db.saveSnapshots(snaps);
 
       // Pre-compute analysis slices (used by streams 1-4)
-      const bsToAnalyze = blackSwanCandidates.slice(0, 5);
-      const moToAnalyze = multiOutcomeBundles.slice(0, 3);
-      const slToAnalyze = shortLowCandidates.slice(0, 10);
-      const breakoutToAnalyze = breakoutCandidates.slice(0, 5);
+      const bsToAnalyze = blackSwanCandidates.slice(0, 8);
+      const moToAnalyze = multiOutcomeBundles.slice(0, 5);
+      const slToAnalyze = shortLowCandidates.slice(0, 15);
+      const breakoutToAnalyze = breakoutCandidates.slice(0, 8);
 
       // Batch news prefetch: single call covers all streams
       if (news.isEnabled()) {
@@ -205,7 +208,7 @@ async function main() {
       metrics.startTimer('negrisk');
       console.log(`\n[Stream 0: NegRisk] ${negRiskCandidates.length} arbitrage opportunities`);
       
-      for (const arb of negRiskCandidates.slice(0, 5)) {
+      for (const arb of negRiskCandidates.slice(0, 8)) {
         console.log(`[NegRisk] ${arb.arbType}: ${arb.eventTitle.slice(0, 50)} | profit: ${(arb.arbProfit * 100).toFixed(2)}% | liquidity: $${arb.totalLiquidity}`);
 
         // Save NegRisk snapshot
@@ -215,7 +218,7 @@ async function main() {
         if (arb.arbProfit >= (config.scanner.negRiskMinOverround || 0.025)) {
           // Position sizing for arbitrage (higher than normal)
           const sizePct = arb.arbProfit >= 0.05 ? 1.0 : arb.arbProfit >= 0.03 ? 0.7 : 0.5;
-          const cost = config.executor.maxPositionArb * sizePct;
+          const cost = scanEffectiveCapital * (config.executor.maxPositionArbPct || 0.05) * sizePct;
 
           // Basic risk checks only (no EV/probability checks - arbitrage is guaranteed!)
           const riskStatus = await getRiskStatus(db, config);
@@ -350,7 +353,7 @@ async function main() {
             const side = 'buy_no';
             const ep = r.candidate.currentOdds?.no ?? 0;
             if (ep > 0 && ep < 1) {
-              const cost = config.executor.maxPositionPredict * sizePct;
+              const cost = scanEffectiveCapital * (config.executor.maxPositionPredictPct || 0.03) * sizePct;
               const qty = cost / ep;
 
               const tradeId = await safeOpenTrade({
@@ -418,6 +421,39 @@ async function main() {
             candidateType: 'multi_outcome',
             streamType: 'multi_outcome',
           });
+
+          // Execute trade for multi-outcome
+          const edge = result.analysis.edge || 0;
+          const conf = result.analysis.confidence || 0;
+          if (edge >= 0.06 && conf >= 0.50) {
+            const side = result.analysis.recommendation || 'buy_yes';
+            const ep = side === 'buy_yes' ? tm.yesPrice : tm.noPrice;
+            if (ep > 0 && ep < 0.8) {
+              const sizePct = edge >= 0.15 ? 0.7 : edge >= 0.10 ? 0.5 : 0.3;
+              const cost = scanEffectiveCapital * (config.executor.maxPositionPredictPct || 0.03) * sizePct;
+              const qty = cost / ep;
+
+              const tradeId = await safeOpenTrade({
+                marketId: tm.marketId,
+                eventId: bundle.eventId,
+                category: bundle.category,
+                eventTitle: bundle.eventTitle,
+                marketQuestion: tm.question,
+                side,
+                entryPrice: ep,
+                quantity: qty,
+                cost,
+                ourProbability: result.analysis.estimatedProbability || 0.5,
+                confidence: conf,
+                geminiEdge: edge,
+                streamType: 'multi_outcome',
+              }, metrics);
+              if (tradeId) {
+                newTrades++;
+                console.log(`[Trade] 🎯 multi_outcome/${side} ${tm.question?.slice(0, 40)} | edge ${(edge*100).toFixed(1)}% | $${cost.toFixed(0)}`);
+              }
+            }
+          }
         }
       }
       metrics.stopTimer('multi_outcome');
@@ -450,7 +486,7 @@ async function main() {
           let sizePct = overpricing >= 0.05 ? 0.5 : overpricing >= 0.03 ? 0.3 : 0;
           
           if (sizePct > 0 && ep > 0.8 && ep < 1) {
-            const cost = config.executor.maxPositionPredict * sizePct;
+            const cost = scanEffectiveCapital * (config.executor.maxPositionPredictPct || 0.03) * sizePct;
             const qty = cost / ep;
 
             // FIX: Use base_rate_estimate from Gemini (not estimated_probability!)
@@ -531,7 +567,7 @@ async function main() {
               const sizePct = edge >= 0.25 ? 0.8 : edge >= 0.15 ? 0.5 : 0;
               
               if (sizePct > 0 && ep > 0 && ep < 0.5) {
-                const cost = config.executor.maxPositionPredict * sizePct;
+                const cost = scanEffectiveCapital * (config.executor.maxPositionPredictPct || 0.03) * sizePct;
                 const qty = cost / ep;
 
                 const tradeId = await safeOpenTrade({
