@@ -132,10 +132,9 @@ export const CONFIG = {
     maxPositionArbPct: 0.05,                // 5% of capital — NegRisk arbitrage (no prediction risk)
     maxPositionPredictPct: 0.03,            // 3% of capital — Prediction-based trades
 
-    // Portfolio limits
-    maxTotalExposurePct: 0.50,              // 50% of capital
-    maxCategoryExposurePct: 0.15,           // 15% of capital per category
-    maxOpenPositions: 20,                   // 20 max (was 25)
+    // Portfolio limits — all percentage-based, scales with fund size
+    maxTotalExposurePct: 0.70,              // 70% of capital
+    maxCategoryExposurePct: 0.20,           // 20% of capital per category
     maxEventPositions: 3,                   // Max 3 positions per event
     maxEventExposurePct: 0.05,              // 5% of capital per event
 

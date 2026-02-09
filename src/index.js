@@ -123,7 +123,7 @@ async function main() {
 
   // Print initial risk status
   const initialStatus = await getRiskStatus(db, config);
-  console.log(`[RISK] 初始状态: 敞口 $${initialStatus.exposure.toFixed(0)}/${initialStatus.maxExposure.toFixed(0)} (${(initialStatus.exposurePct * 100).toFixed(1)}%) | 持仓 ${initialStatus.positionCount}/${initialStatus.maxPositions}`);
+  console.log(`[RISK] 初始状态: 敞口 $${initialStatus.exposure.toFixed(0)}/${initialStatus.maxExposure.toFixed(0)} (${(initialStatus.exposurePct * 100).toFixed(1)}%) | 持仓 ${initialStatus.positionCount}`);
   if (initialStatus.inTiltCooldown) {
     console.log(`[RISK] ⚠️ 连亏冷却中 (${initialStatus.lossStreak}连败)`);
   }

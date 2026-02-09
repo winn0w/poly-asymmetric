@@ -11,14 +11,14 @@
  * - Probability shrinkage toward market
  */
 
-// Default limits (can be overridden by config)
+// Default limits — ALL percentage-based, no hard position counts
+// Scales automatically with fund size
 const DEFAULT_LIMITS = {
-  maxExposurePct: 0.50,      // 50% of capital - aligned with config ($5,000 on $10k)
-  maxStrategyPct: 0.25,      // 25% per strategy - NO EXCEPTIONS
-  maxPositions: 20,          // Total open positions (was 25)
-  maxEventPositions: 3,      // Max positions per event
+  maxExposurePct: 0.70,      // 70% of capital — total exposure cap
+  maxStrategyPct: 0.30,      // 30% per strategy
+  maxEventPositions: 3,      // Max positions per event (logical, not capital-based)
   maxEventExposurePct: 0.05,  // 5% of capital per event
-  maxCategoryExposurePct: 0.15, // 15% per category ($1,500 on $10k)
+  maxCategoryExposurePct: 0.20, // 20% per category
   minEV: 0.03,               // 3% minimum EV after spread
   minConfidence: 0.50,       // 50% minimum confidence
   spreadPct: 0.02,           // 2% bid-ask spread (actual cost!)
@@ -31,14 +31,14 @@ const DEFAULT_LIMITS = {
   minPositionSizePct: 0.0025, // 0.25% of capital minimum position
 };
 
-// Stream-specific limits (all must respect 25% cap)
+// Stream-specific limits — percentage-based, no hard position counts
 const STREAM_LIMITS = {
-  negrisk_arb:   { maxPositions: 8,  maxExposurePct: 0.25, kellyFraction: 0.50 },
-  black_swan:    { maxPositions: 8,  maxExposurePct: 0.25, kellyFraction: 0.25 },
-  short_low:     { maxPositions: 5,  maxExposurePct: 0.10, kellyFraction: 0.25 },
-  multi_outcome: { maxPositions: 4,  maxExposurePct: 0.15, kellyFraction: 0.25 },
-  breakout:      { maxPositions: 3,  maxExposurePct: 0.10, kellyFraction: 0.20 },
-  standard:      { maxPositions: 5,  maxExposurePct: 0.10, kellyFraction: 0.25 },
+  negrisk_arb:   { maxExposurePct: 0.25, kellyFraction: 0.50 },
+  black_swan:    { maxExposurePct: 0.25, kellyFraction: 0.25 },
+  short_low:     { maxExposurePct: 0.15, kellyFraction: 0.25 },
+  multi_outcome: { maxExposurePct: 0.20, kellyFraction: 0.25 },
+  breakout:      { maxExposurePct: 0.15, kellyFraction: 0.20 },
+  standard:      { maxExposurePct: 0.10, kellyFraction: 0.25 },
 };
 
 // Stream-specific EV/edge thresholds (replaces unified minEV + hardcoded edge check)
@@ -273,9 +273,6 @@ export async function canOpenTrade(trade, db, config) {
   if (config.executor?.maxTotalExposurePct) {
     executorOverrides.maxExposurePct = config.executor.maxTotalExposurePct;
   }
-  if (config.executor?.maxOpenPositions) {
-    executorOverrides.maxPositions = config.executor.maxOpenPositions;
-  }
   if (config.executor?.maxCategoryExposurePct) {
     executorOverrides.maxCategoryExposurePct = config.executor.maxCategoryExposurePct;
   }
@@ -296,29 +293,19 @@ export async function canOpenTrade(trade, db, config) {
     trade.eventId || null, trade.category || null
   );
 
-  // 1. Check total exposure (50% hard cap)
+  // 1. Check total exposure (70% cap)
   const maxExposure = capital * limits.maxExposurePct;
   if (metrics.totalExposure + trade.cost > maxExposure) {
     reasons.push(`总敞口超限: $${(metrics.totalExposure + trade.cost).toFixed(0)} > $${maxExposure.toFixed(0)} (${(limits.maxExposurePct * 100).toFixed(0)}%)`);
   }
   
-  // 2. Check strategy exposure (25% per strategy)
+  // 2. Check strategy exposure (percentage-based)
   const maxStrategyExposure = capital * Math.min(limits.maxStrategyPct, streamLimits.maxExposurePct);
   if (metrics.strategyExposure + trade.cost > maxStrategyExposure) {
     reasons.push(`策略敞口超限: ${trade.streamType} $${(metrics.strategyExposure + trade.cost).toFixed(0)} > $${maxStrategyExposure.toFixed(0)}`);
   }
   
-  // 3. Check total position count
-  if (metrics.positionCount >= limits.maxPositions) {
-    reasons.push(`总持仓数超限: ${metrics.positionCount} >= ${limits.maxPositions}`);
-  }
-  
-  // 4. Check stream position count
-  if (metrics.streamPositionCount >= streamLimits.maxPositions) {
-    reasons.push(`策略持仓数超限: ${trade.streamType} ${metrics.streamPositionCount} >= ${streamLimits.maxPositions}`);
-  }
-  
-  // 5. Check for duplicate position
+  // 3. Check for duplicate position (no hard position count limits)
   if (metrics.hasPosition) {
     reasons.push(`已有该市场持仓: ${trade.marketId}`);
   }
@@ -388,9 +375,6 @@ export async function getRiskStatus(db, config) {
   if (config.executor?.maxTotalExposurePct) {
     executorOverrides.maxExposurePct = config.executor.maxTotalExposurePct;
   }
-  if (config.executor?.maxOpenPositions) {
-    executorOverrides.maxPositions = config.executor.maxOpenPositions;
-  }
   const limits = { ...DEFAULT_LIMITS, ...executorOverrides };
 
   const [exposure, positionCount, lossStreak, dailyPnl] = await Promise.all([
@@ -406,7 +390,6 @@ export async function getRiskStatus(db, config) {
     exposurePct: exposure / capital,
     maxExposure: capital * limits.maxExposurePct,
     positionCount,
-    maxPositions: limits.maxPositions,
     lossStreak,
     inTiltCooldown: lossStreak >= limits.tiltLossStreak,
     dailyPnl,
