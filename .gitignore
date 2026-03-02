@@ -1,4 +1,7 @@
 node_modules/
 .env
 *.log
-.env.*
+# .env.* (but not .env.example)
+.env.local
+.env.production
+.env.development
